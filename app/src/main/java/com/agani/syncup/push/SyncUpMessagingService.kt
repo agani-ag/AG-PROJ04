@@ -32,8 +32,32 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             com.agani.syncup.sync.SyncPingWorker.enqueue(applicationContext, message.data["what"])
             return
         }
+        // People: a request, an invitation, Ask to see or a to-do given to me — the push carries no names; the phone
+        // fetches People and shows its own notification.
+        if (message.data["type"] == "people") {
+            val what = message.data["what"].orEmpty()
+            val id = message.data["id"]?.toLongOrNull()
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000) { com.agani.syncup.people.People.onPush(applicationContext, what, id) }
+                }
+            }
+            return
+        }
         // Pesu (anonymous chat): the push carries no text — fetch the chat, then say who wrote (not while it's on screen).
         if (message.data["type"] == "pesu") {
+            // A People group's chat (Talk → Groups): {"group": id} — "Family" · "Amma: Dinner at 8", one per group.
+            message.data["group"]?.toLongOrNull()?.let { groupId ->
+                val notice = runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                            com.agani.syncup.pesu.Pesu.onGroupPush(applicationContext, groupId, message.data["what"].orEmpty())
+                        }
+                    }
+                }.getOrNull() ?: return
+                com.agani.syncup.pesu.showGroupNotice(applicationContext, notice)
+                return
+            }
             val chatId = message.data["chat"]?.toLongOrNull() ?: return
             val notice = runCatching {
                 kotlinx.coroutines.runBlocking {

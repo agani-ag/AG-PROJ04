@@ -51,6 +51,53 @@ data class PesuMessageDto(
     @SerializedName("at_ms") val atMs: Long = 0,
     /** Its words were changed after sending. */
     val edited: Boolean = false,
+    /** A group chat's message (Talk → Groups): who sent it (their People name), and whether I blocked them. */
+    val from: PesuFromDto? = null,
+    val blocked: Boolean = false,
+)
+
+/** Who sent a group chat's message: their account, Talk ID and People name. */
+data class PesuFromDto(val account: Long = 0, val code: String = "", val name: String = "")
+
+/**
+ * A People group as a Talk group chat (GET pesu/groups): [onTalk] of its [members] can chat; [owner] = I'm the
+ * group's Owner (I can delete anyone's message); [muted] = no notifications from it.
+ */
+data class PesuGroupDto(
+    val id: Long = 0,
+    val name: String = "",
+    val icon: String = "home",
+    val colour: String = "orange",
+    val owner: Boolean = false,
+    @SerializedName("on_talk") val onTalk: Int = 0,
+    val members: Int = 0,
+    val last: PesuMessageDto? = null,
+    val unread: Int = 0,
+    @SerializedName("at_ms") val atMs: Long = 0,
+    val muted: Boolean = false,
+)
+
+/** Someone in a group chat's People group: on Talk (with their Talk ID and read mark), or not (never why). */
+data class PesuGroupMemberDto(
+    val account: Long = 0,
+    val name: String = "",
+    val owner: Boolean = false,
+    val me: Boolean = false,
+    @SerializedName("on_talk") val onTalk: Boolean = false,
+    val code: String = "",
+    val read: Long = 0,
+)
+
+data class PesuGroupsResponse(val groups: List<PesuGroupDto>? = null)
+
+data class PesuGroupThreadResponse(
+    val group: PesuGroupDto? = null,
+    val members: List<PesuGroupMemberDto>? = null,
+    /** My account id (a live message's "mine" is worked out from it). */
+    val me: Long = 0,
+    @SerializedName("blocked_codes") val blockedCodes: List<String>? = null,
+    val messages: List<PesuMessageDto>? = null,
+    @SerializedName("has_more") val hasMore: Boolean = false,
 )
 
 /**
@@ -80,6 +127,8 @@ data class PesuChatsResponse(
     val requests: List<PesuChatDto> = emptyList(),
     val me: PesuMeDto? = null,
     @SerializedName("can_find") val canFind: Boolean = false,
+    /** Unread messages in my People groups' chats (Talk → Groups), for the Talk tile's count. */
+    @SerializedName("group_unread") val groupUnread: Int = 0,
 )
 
 data class PesuChatResponse(val chat: PesuChatDto? = null)

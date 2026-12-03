@@ -43,6 +43,8 @@ object Qr {
     const val DECIDE = "decide"
     const val DROP = "drop"
     const val PESU = "pesu"
+    /** People: someone's connect code, or a group's invitation (8 characters, like a Talk ID). */
+    const val PEOPLE = "people"
 
     /** MainActivity: where any scanned QR goes (a SyncUp QR → its tool; a web address → a new tab; else its text). */
     var router: ((String) -> Unit)? = null
@@ -105,7 +107,7 @@ object Qr {
         }
         val kind = parts.getOrNull(0) ?: return null
         val code = parts.getOrNull(1)?.filter { it.isLetterOrDigit() }?.uppercase() ?: return null
-        if (kind !in setOf(DECIDE, DROP, PESU) || code.length !in 6..8) return null
+        if (kind !in setOf(DECIDE, DROP, PESU, PEOPLE) || code.length !in 6..8) return null
         return kind to code
     }
 

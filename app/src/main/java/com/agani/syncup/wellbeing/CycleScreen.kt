@@ -11,6 +11,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -124,12 +128,18 @@ private fun ageTip(age: Int): String? = when {
 @Composable
 private fun CycleMain(onBack: () -> Unit, start: String?, onStartUsed: () -> Unit) {
     val context = LocalContext.current
-    remember { Cycle.init(context) }
+    remember {
+        Cycle.init(context)
+        com.agani.syncup.people.People.init(context)
+    }
     // A man's Cycle is always for someone he cares for.
     LaunchedEffect(AboutYou.gender) {
         if (AboutYou.gender == AboutYou.MALE && !Cycle.settings.forOther) Cycle.changeSettings(Cycle.settings.copy(forOther = true))
     }
+    // Opening Cycle fetches what's new — a diary someone shares with me too.
+    LaunchedEffect(Unit) { com.agani.syncup.sync.ItemSync.forType(com.agani.syncup.sync.SyncType.CYCLE)?.syncNow() }
     @Suppress("UNUSED_VARIABLE") val v = Cycle.version  // redraw on every change
+    @Suppress("UNUSED_VARIABLE") val sv = CycleShared.version
     val cs = MaterialTheme.colorScheme
     val tint = cycleTint()
     val s = Cycle.settings
@@ -137,45 +147,56 @@ private fun CycleMain(onBack: () -> Unit, start: String?, onStartUsed: () -> Uni
     val flows = Cycle.flowsByEpoch()
     val today = CycleMath.epoch(FDays.today())
     val who = if (s.forOther && s.name.isNotBlank()) s.name else null
+    // Diaries others share with me (People): a switch at the top picks one of them or my own. Nothing merges.
+    val shared = CycleShared.diaries()
+    var view by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(shared.map { it.id }) { if (view != 0L && shared.none { it.id == view }) view = 0L }
+    val showing = shared.firstOrNull { it.id == view }
 
     var sheetDay by remember { mutableStateOf<Int?>(null) }
+    var sharedDay by remember { mutableStateOf<Int?>(null) }
     var logPeriod by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var shareOpen by remember { mutableStateOf(false) }
+    var shopOpen by remember { mutableStateOf(false) }
     var stockEdit by remember { mutableStateOf<CycleStock?>(null) }
     var stockNew by remember { mutableStateOf(false) }
-    LaunchedEffect(start) { if (start == "today") { sheetDay = FDays.today(); onStartUsed() } }
-
-    WellPage(if (who != null) "Cycle · $who" else "Cycle", onBack, actions = {
-        BarIcon(Icons.Rounded.Settings, "Cycle settings") { settingsOpen = true }
-    }) {
-        // ---- where things stand
-        WCard(Modifier.padding(top = 4.dp)) {
-            Column(Modifier.padding(18.dp)) {
-                val whose = if (who != null) "$who's" else "Your"
-                val (title, sub) = when {
-                    st.last == null -> "Log a period to begin" to "Predictions start from the first period you log."
-                    st.runningNow -> "Day ${st.cycleDay} of ${whose.lowercase().let { if (who != null) "$who's" else it }} period" to
-                        "Next one around ${dayText(st.last!!.start + st.cycleLen)}"
-                    st.lateBy > 0 -> "${st.lateBy} day${if (st.lateBy == 1) "" else "s"} late" to "$whose period was expected on ${dayText(st.next!!)}"
-                    st.daysUntil == 0 -> "Period may start today" to "Expected ${dayText(st.next!!)}"
-                    else -> "Next period in ${st.daysUntil} day${if (st.daysUntil == 1) "" else "s"}" to
-                        "Around ${dayText(st.next!!)} · cycle day ${st.cycleDay} of ~${st.cycleLen}"
-                }
-                Text(title, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = tint.accent)
-                Text(sub, fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-                phaseText(st.phase)?.let { p ->
-                    Text(p, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = tint.accent,
-                        modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(tint.container).padding(horizontal = 10.dp, vertical = 4.dp))
-                }
-                if (st.cycleDay != null) CycleLine(st, tint, fertileTint())
-                if (st.last != null && !st.measured) Hint(
-                    "Using ${if (s.hint > 0) "your usual ${s.hint}" else "28"} days until two periods are logged.",
-                    Modifier.padding(top = 10.dp),
-                )
-                val age = AboutYou.age
-                if (!s.forOther && age != null) ageTip(age)?.let { Hint(it, Modifier.padding(top = 8.dp)) }
-            }
+    LaunchedEffect(start) {
+        when {
+            start == "today" -> { sheetDay = FDays.today(); onStartUsed() }
+            start != null && start.startsWith("shared:") -> { start.removePrefix("shared:").toLongOrNull()?.let { view = it }; onStartUsed() }
         }
+    }
+
+    val title = when {
+        showing != null -> "Cycle · ${showing.name}'s"
+        who != null -> "Cycle · $who"
+        else -> "Cycle"
+    }
+    WellPage(title, onBack, actions = {
+        if (showing == null) {
+            BarIcon(Icons.Rounded.Share, "Share Cycle") { shareOpen = true }
+            BarIcon(Icons.Rounded.Settings, "Cycle settings") { settingsOpen = true }
+        }
+    }) {
+        if (shared.isNotEmpty()) {
+            Choices(
+                listOf(0L) + shared.map { it.id }, view,
+                { id -> if (id == 0L) (if (s.forOther) "My notes" else "My diary") else "${shared.firstOrNull { it.id == id }?.name ?: "Shared"}'s (shared)" },
+                tint, { view = it }, Modifier.padding(top = 4.dp, bottom = 10.dp),
+            )
+        }
+        if (showing != null) {
+            SharedDiary(showing, onDay = { sharedDay = it }, onLeft = { view = 0L })
+        } else {
+        // ---- where things stand
+        StatusCard(st, who, s.hint, own = true, tip = AboutYou.age?.takeIf { !s.forOther }?.let { ageTip(it) })
+        // Who sees my diary (People → Share).
+        val audience = com.agani.syncup.people.People.spaceFor("cycle", "cycle")?.audience.orEmpty()
+        if (audience.isNotEmpty()) Hint(
+            "Shared with " + audience.joinToString(" · ") { "${it.name} (${if (it.role == "all") "everything" else "dates only"})" },
+            Modifier.padding(top = 8.dp).clickable { shareOpen = true },
+        )
         Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             BigButton("Log today", { sheetDay = FDays.today() }, Modifier.weight(1f), icon = Icons.Rounded.EditNote, color = tint.accent, textColor = Color.White)
         }
@@ -209,22 +230,316 @@ private fun CycleMain(onBack: () -> Unit, start: String?, onStartUsed: () -> Uni
                     )
                 }
             }
-            TextButton(onClick = { stockNew = true }, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
-                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Add an item")
+            Row {
+                TextButton(onClick = { stockNew = true }, modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
+                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add an item")
+                }
+                // Running low: onto a shopping list she picks (her tap, never automatic).
+                if (stocks.any { it.isLow }) TextButton(onClick = { shopOpen = true }, modifier = Modifier.padding(bottom = 4.dp)) {
+                    Icon(Icons.Rounded.ShoppingCart, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add to a shopping list")
+                }
             }
         }
         Hint(
             "Predictions are estimates from what you log — not medical advice, and not a way to prevent pregnancy.",
             Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), center = true,
         )
+        }
     }
 
     sheetDay?.let { d -> DaySheet(d, onDismiss = { sheetDay = null }) }
+    sharedDay?.let { d -> showing?.let { sd -> SharedDaySheet(sd, d, onDismiss = { sharedDay = null }) } }
     if (logPeriod) PeriodSheet(s.periodLen, onDismiss = { logPeriod = false })
     if (settingsOpen) SettingsSheet(s, onDismiss = { settingsOpen = false })
+    if (shareOpen) ShareSheet(onDismiss = { shareOpen = false })
+    if (shopOpen) ShopPickDialog(onDismiss = { shopOpen = false })
     if (stockNew || stockEdit != null) StockDialog(stockEdit, onDismiss = { stockNew = false; stockEdit = null })
+}
+
+/** Where things stand: the next period (or today's day of it), the phase, the cycle line and a tip. [own]: my own diary. */
+@Composable
+private fun StatusCard(st: CycleMath.State, who: String?, hint: Int, own: Boolean, tip: String? = null) {
+    val cs = MaterialTheme.colorScheme
+    val tint = cycleTint()
+    WCard(Modifier.padding(top = 4.dp)) {
+        Column(Modifier.padding(18.dp)) {
+            val whose = if (who != null) "$who's" else "Your"
+            val (title, sub) = when {
+                st.last == null -> (if (own) "Log a period to begin" else "Nothing shared yet") to
+                    (if (own) "Predictions start from the first period you log." else "Predictions show once a period is logged.")
+                st.runningNow -> "Day ${st.cycleDay} of ${whose.lowercase().let { if (who != null) "$who's" else it }} period" to
+                    "Next one around ${dayText(st.last!!.start + st.cycleLen)}"
+                st.lateBy > 0 -> "${st.lateBy} day${if (st.lateBy == 1) "" else "s"} late" to "$whose period was expected on ${dayText(st.next!!)}"
+                st.daysUntil == 0 -> "Period may start today" to "Expected ${dayText(st.next!!)}"
+                else -> "Next period in ${st.daysUntil} day${if (st.daysUntil == 1) "" else "s"}" to
+                    "Around ${dayText(st.next!!)} · cycle day ${st.cycleDay} of ~${st.cycleLen}"
+            }
+            Text(title, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = tint.accent)
+            Text(sub, fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+            phaseText(st.phase)?.let { p ->
+                Text(p, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = tint.accent,
+                    modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(tint.container).padding(horizontal = 10.dp, vertical = 4.dp))
+            }
+            if (st.cycleDay != null) CycleLine(st, tint, fertileTint())
+            if (st.last != null && !st.measured) Hint(
+                "Using ${if (hint > 0) "${if (own) "your" else "their"} usual $hint" else "28"} days until two periods are logged.",
+                Modifier.padding(top = 10.dp),
+            )
+            tip?.let { Hint(it, Modifier.padding(top = 8.dp)) }
+        }
+    }
+}
+
+// ============================================================================ a diary shared with me (People)
+/**
+ * Someone's diary they share with me, read-only: where things stand, the month, averages, and (Everything) their
+ * stock. "Dates only" has the days and predictions without flow, how it felt or notes. Below: the heads-up on this
+ * phone (off by default) and leaving it.
+ */
+@Composable
+private fun ColumnScope.SharedDiary(d: CycleShared.Diary, onDay: (Int) -> Unit, onLeft: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val st = CycleShared.state(d.id)
+    val flows = CycleShared.flowsByEpoch(d.id)
+    var timeOpen by remember { mutableStateOf(false) }
+    var leave by remember { mutableStateOf(false) }
+    StatusCard(st, d.name, CycleShared.hint(d.id), own = false)
+    Hint(
+        if (d.datesOnly) "${d.name} shares the days and predictions — not the flow, how it felt or notes. Read only."
+        else "${d.name} shares everything in this diary with you. Read only.",
+        Modifier.padding(top = 8.dp),
+    )
+    val sync = com.agani.syncup.sync.ItemSync.forType(com.agani.syncup.sync.SyncType.CYCLE)
+    if (!CycleShared.hasData(d.id) && sync?.active != true) {
+        Hint("Turn on Cycle in Settings → Sync to see it here.", Modifier.padding(top = 4.dp))
+    }
+
+    Lab("Calendar")
+    MonthCard(st, flows, CycleMath.epoch(FDays.today())) { day -> if (day <= FDays.today()) onDay(day) }
+
+    Lab("Averages")
+    Stats(
+        "Usual cycle" to "${st.cycleLen} days",
+        "Period" to "${st.periodLen} days",
+        "Logged" to "${st.periods.size} period${if (st.periods.size == 1) "" else "s"}",
+    )
+
+    if (!d.datesOnly) {
+        val stocks = CycleShared.stocks(d.id)
+        if (stocks.isNotEmpty()) {
+            Lab("Their stock")
+            WCard {
+                stocks.forEach { item ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text(item.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            if (item.isLow) "${item.count} · running low" else item.count.toString(), fontSize = 14.sp,
+                            color = if (item.isLow) cycleTint().accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // A heads-up before it starts: this phone only, off by default, never period words.
+    Lab("Heads-up")
+    WCard {
+        val on = CycleShared.headsUp(d.id)
+        SwitchLine("A quiet heads-up", "“${d.name}: 2 days to go” — nothing else on the lock screen", on, { CycleShared.setHeadsUp(d.id, it) })
+        if (on) TimeLine("At", CycleShared.headsUpTime(d.id), { timeOpen = true })
+    }
+    TextButton(onClick = { leave = true }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp)) {
+        Text("Stop seeing ${d.name}'s diary", color = MaterialTheme.colorScheme.error)
+    }
+    Hint(
+        "Predictions are estimates from what's logged — not medical advice, and not a way to prevent pregnancy.",
+        Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp), center = true,
+    )
+
+    if (timeOpen) TimeDialog("Heads-up at", CycleShared.headsUpTime(d.id), { CycleShared.setHeadsUp(d.id, true, it); timeOpen = false }, { timeOpen = false })
+    if (leave) AlertDialog(
+        onDismissRequest = { leave = false },
+        title = { Text("Stop seeing ${d.name}'s diary?") },
+        text = { Text("It leaves this phone now. ${d.name} can share it with you again.") },
+        confirmButton = {
+            TextButton(onClick = {
+                leave = false
+                scope.launch {
+                    val err = com.agani.syncup.people.People.leaveSpace(context, d.id)
+                    if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    else {
+                        CycleShared.drop(d.id)
+                        onLeft()
+                    }
+                }
+            }) { Text("Stop", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = { leave = false }) { Text("Cancel") } },
+    )
+}
+
+/** A day of a shared diary, read-only: Dates only says whether it was a period day; Everything shows it all. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SharedDaySheet(d: CycleShared.Diary, day: Int, onDismiss: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val logged = CycleShared.days(d.id)[day]
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLowest) {
+        Column(Modifier.padding(bottom = 24.dp)) {
+            Text(if (day == FDays.today()) "Today" else "${day % 100} ${MONTHS[day / 100 % 100 - 1]}", fontSize = 18.sp,
+                fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 20.dp))
+            when {
+                logged == null || (d.datesOnly && logged.flow == CycleMath.NONE) ->
+                    Hint("Nothing logged on this day.", Modifier.padding(top = 8.dp))
+                d.datesOnly -> Hint("A period day.", Modifier.padding(top = 8.dp))
+                else -> {
+                    SheetLab("Flow")
+                    Text(FLOWS.firstOrNull { it.first == logged.flow }?.second ?: "None", fontSize = 15.sp, modifier = Modifier.padding(horizontal = 20.dp))
+                    if (logged.symptoms.isNotEmpty()) {
+                        SheetLab("How it felt")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 20.dp)) {
+                            logged.symptoms.forEach { key ->
+                                FilterChip(selected = true, onClick = {}, enabled = false,
+                                    label = { Text(Cycle.SYMPTOMS.firstOrNull { it.first == key }?.second ?: key) })
+                            }
+                        }
+                    }
+                    if (logged.note.isNotBlank()) {
+                        SheetLab("Note")
+                        Text(logged.note, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 20.dp))
+                    }
+                }
+            }
+            Hint("Read only — ${d.name} keeps this diary.", Modifier.padding(top = 12.dp))
+        }
+    }
+}
+
+// ============================================================================ sharing my diary (People)
+/**
+ * Share my Cycle with connections only, never groups (user, 3 Dec 2026): each one Not shared / Dates only / Everything,
+ * read-only for them. Saving sends the whole set; none left = stop sharing (it leaves their phones at once).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShareSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
+    val tint = cycleTint()
+    val people = com.agani.syncup.people.People
+    val signedIn = remember { com.agani.syncup.data.TokenStore(context).token() != null }
+    var loading by remember { mutableStateOf(signedIn) }
+    val roles = remember { androidx.compose.runtime.mutableStateMapOf<Long, String>() }
+    var saving by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!signedIn) return@LaunchedEffect
+        people.refresh(context)
+        roles.clear()
+        people.spaceFor("cycle", "cycle")?.shares.orEmpty().forEach { s ->
+            if (s.account != null && s.via == null && s.group == null) roles[s.account] = s.role
+        }
+        loading = false
+    }
+    val conns = people.connections
+    val wasShared = people.spaceFor("cycle", "cycle") != null
+    val syncOn = com.agani.syncup.sync.ItemSync.forType(com.agani.syncup.sync.SyncType.CYCLE)?.active == true
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerLowest) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            Text("Share your Cycle", fontSize = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 20.dp))
+            Hint(
+                "Only with people you're connected with, never a group. Dates only: the period days and predictions. " +
+                    "Everything: also the flow, how it felt, notes and stock. They can only read it — stop any time.",
+                Modifier.padding(top = 4.dp),
+            )
+            when {
+                !signedIn -> Hint("Sign in, then connect with someone in Settings → People first.", Modifier.padding(top = 12.dp))
+                loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), color = tint.accent)
+                conns.isEmpty() -> Hint("Connect with someone in Settings → People first.", Modifier.padding(top = 12.dp))
+                else -> {
+                    if (!syncOn) Hint("Cycle's sync is off in Settings → Sync — turn it on so your diary reaches them.", Modifier.padding(top = 8.dp))
+                    conns.forEach { c ->
+                        SheetLab(if (c.label.isNotBlank()) "${c.name} · ${c.label}" else c.name)
+                        Choices(listOf("none", "dates", "all"), roles[c.account] ?: "none",
+                            { mapOf("none" to "Not shared", "dates" to "Dates only", "all" to "Everything")[it]!! }, tint,
+                            { r -> if (r == "none") roles.remove(c.account) else roles[c.account] = r })
+                    }
+                    BigButton(if (saving) "Saving…" else "Save", {
+                        if (saving) return@BigButton
+                        saving = true
+                        scope.launch {
+                            val shares = roles.filter { it.value != "none" }.map { (id, r) -> com.agani.syncup.people.ShareDto(account = id, role = r) }
+                            val err = people.share(context, "cycle", "cycle", "Cycle", null, shares)
+                            saving = false
+                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            else {
+                                Toast.makeText(context, if (shares.isEmpty()) "Cycle isn't shared now." else "Shared.", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                        }
+                    }, Modifier.padding(top = 18.dp), color = tint.accent, textColor = Color.White, enabled = !saving)
+                    if (wasShared) TextButton(onClick = {
+                        if (saving) return@TextButton
+                        saving = true
+                        scope.launch {
+                            val err = people.share(context, "cycle", "cycle", "Cycle", null, emptyList())
+                            saving = false
+                            if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            else { Toast.makeText(context, "Cycle isn't shared now.", Toast.LENGTH_SHORT).show(); onDismiss() }
+                        }
+                    }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)) {
+                        Text("Stop sharing with everyone", color = cs.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Running low → a Shopping list she picks (hers, or one shared with her that she can add to). */
+@Composable
+private fun ShopPickDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    remember { com.agani.syncup.shopping.ShoppingStore.init(context) }
+    val lists = com.agani.syncup.shopping.ShoppingStore.lists.filter { com.agani.syncup.people.Spaces.canEdit(it.id) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to a shopping list") },
+        text = {
+            Column {
+                if (lists.isEmpty()) Text("Make a list in Shopping first.")
+                lists.forEach { l ->
+                    val sp = com.agani.syncup.people.Spaces.forList("shoplist", l.id)
+                    val sub = when {
+                        sp == null -> null
+                        sp.mine -> "Shared"
+                        else -> "${sp.ownerName}'s"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                            val n = Cycle.addLowToShopping(context, l.id)
+                            Toast.makeText(context, "Added $n to ${l.name}.", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }.padding(vertical = 12.dp, horizontal = 4.dp),
+                    ) {
+                        Icon(Icons.Rounded.ShoppingCart, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(l.name, fontSize = 15.sp)
+                            if (sub != null) Text(sub, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 // ============================================================================ the cycle line

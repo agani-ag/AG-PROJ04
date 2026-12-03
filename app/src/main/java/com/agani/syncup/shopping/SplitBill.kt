@@ -171,7 +171,7 @@ private object IndianGrouping : VisualTransformation {
 }
 
 @Composable
-internal fun SplitBillTab(modifier: Modifier = Modifier) {
+internal fun SplitBillTab(modifier: Modifier = Modifier, onLedger: ((group: Long?, connection: Long?) -> Unit)? = null) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
     val g = ToolTint.GREEN
@@ -181,6 +181,9 @@ internal fun SplitBillTab(modifier: Modifier = Modifier) {
     val share = Split.of(Split.paise(amount.text) ?: 0L, people)
 
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+        // People: each group's ledger and each connection's (Split bill became a ledger, user 3 Dec 2026); the quick
+        // calculator stays below for a bill with anyone.
+        if (onLedger != null) com.agani.syncup.people.LedgersCard(onLedger)
         Text("Bill amount", fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 10.dp))
         // The amount: a big ₹ number.
         Row(

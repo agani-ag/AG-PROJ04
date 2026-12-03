@@ -369,6 +369,11 @@ class MainActivity : FragmentActivity() {
                         com.agani.syncup.pesu.Pesu.pendingCode = code
                         openToolRequest.value = com.agani.syncup.tools.ToolsPage.PESU.name to null
                     }
+                    // People: someone's connect code or a group's — People opens on it.
+                    com.agani.syncup.qr.Qr.PEOPLE -> {
+                        com.agani.syncup.people.People.pendingCode = code
+                        openToolRequest.value = com.agani.syncup.tools.ToolsPage.PEOPLE.name to null
+                    }
                 }
     }
 
@@ -539,6 +544,8 @@ class MainActivity : FragmentActivity() {
         var radioOnParty by remember { mutableStateOf(true) }
         var showLogin by remember { mutableStateOf(false) }
         var showPartners by remember { mutableStateOf(false) }
+        // People was opened from Settings: Back returns there.
+        var peopleFromSettings by remember { mutableStateOf(false) }
         var showNotifications by remember { mutableStateOf(false) }
         var signupEnabled by remember { mutableStateOf(false) }
         // The server's config arrived (or couldn't): the welcome page knows whether sign-up is on.
@@ -1094,6 +1101,10 @@ class MainActivity : FragmentActivity() {
         // Pesu: signing in brings this phone's anonymous ID into the account; signing out forgets the account's.
         var pesuWasIn by remember { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(loggedIn) {
+            // People (Settings → People): fetched when signed in; its copy leaves the phone on sign-out.
+            com.agani.syncup.people.People.init(this@MainActivity)
+            if (loggedIn) com.agani.syncup.people.People.refreshSoon(this@MainActivity, 0)
+            else if (pesuWasIn == true) com.agani.syncup.people.People.signedOut(this@MainActivity)
             if (loggedIn) com.agani.syncup.pesu.Pesu.joinAccountIfNeeded(this@MainActivity)
             else if (pesuWasIn == true) com.agani.syncup.pesu.Pesu.signedOut()
             if (pesuWasIn != null && pesuWasIn != loggedIn) com.agani.syncup.live.Live.reconnect()  // rooms of who's signed in
@@ -1154,6 +1165,11 @@ class MainActivity : FragmentActivity() {
                 com.agani.syncup.home.SettingsPage.PARTNERS -> showPartners = true
                 com.agani.syncup.home.SettingsPage.CHAT -> openChatRequest.value = true
                 com.agani.syncup.home.SettingsPage.INBOX -> showNotifications = true
+                // People opens as its own page; Back from it comes back to Settings.
+                com.agani.syncup.home.SettingsPage.PEOPLE -> {
+                    peopleFromSettings = showAccountSheet
+                    openToolRequest.value = com.agani.syncup.tools.ToolsPage.PEOPLE.name to null
+                }
                 else -> {
                     lastProfilePage = key
                     profilePage = key
@@ -1588,6 +1604,19 @@ class MainActivity : FragmentActivity() {
                             onBack = { toolsPage = null }, start = toolArg, onStartUsed = { toolArg = null },
                         )
                         com.agani.syncup.tools.ToolsPage.REMOTE -> com.agani.syncup.devices.DevicesScreen(onBack = { toolsPage = null })
+                        com.agani.syncup.tools.ToolsPage.PEOPLE -> com.agani.syncup.people.PeopleScreen(
+                            signedIn = loggedIn,
+                            onBack = {
+                                toolsPage = null
+                                if (peopleFromSettings) showAccountSheet = true
+                                peopleFromSettings = false
+                            },
+                            onSignIn = {
+                                toolsPage = null
+                                showLogin = true
+                            },
+                            start = toolArg, onStartUsed = { toolArg = null },
+                        )
                         com.agani.syncup.tools.ToolsPage.QUICK_SHARE -> com.agani.syncup.quickshare.QuickShareScreen(
                             onBack = { toolsPage = null },
                             onOpenDownloads = { libraryPage = LibraryPage.DOWNLOADS },

@@ -180,6 +180,29 @@ data class SyncChange(
     val data: JsonObject?,
     @SerializedName("updated_ms") val updatedMs: Long,
     val deleted: Boolean,
+    /** People: a list someone else shared with me (its server id) — null for my own (the server finds my own
+     *  shared lists by their list). */
+    val space: Long? = null,
+    /** From the server, in a shared list: who changed it last ("Added by Amma"). */
+    val by: String? = null,
+    @SerializedName("by_id") val byId: Long? = null,
+)
+
+/** People: one shared list in a sync answer — who owns it, my role, and what changed in it since my cursor. */
+data class SpaceSyncDto(
+    val id: Long = 0,
+    val kind: String = "",
+    val list: String = "",
+    val name: String = "",
+    val owner: Long = 0,
+    @SerializedName("owner_name") val ownerName: String = "",
+    val mine: Boolean = false,
+    /** owner, edit, view, busy (calendars), dates / all (Cycle). */
+    val role: String = "",
+    val groups: List<Long>? = null,
+    val cursor: String? = null,
+    val full: Boolean = false,
+    val changes: List<SyncChange>? = null,
 )
 
 data class SyncTab(val title: String? = null, val url: String? = null)
@@ -200,6 +223,8 @@ data class BrowserSyncRequest(
     val tabs: TabsSnapshot?,
     /** Only these kinds come back (each feature keeps its own cursor); null = all. */
     val kinds: List<String>? = null,
+    /** People: the shared lists this feature knows, each with its own cursor (empty = none yet). */
+    val spaces: Map<String, String>? = null,
 )
 
 /** Another phone of the same user, with its open Normal tabs. */
@@ -213,6 +238,7 @@ data class OtherDevice(
 data class BrowserSyncResponse(
     val cursor: String? = null,
     val changes: List<SyncChange>? = null,
+    val spaces: List<SpaceSyncDto>? = null,
     @SerializedName("other_devices") val otherDevices: List<OtherDevice>? = null,
 )
 

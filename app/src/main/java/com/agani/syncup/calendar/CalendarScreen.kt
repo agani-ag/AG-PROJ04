@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -174,7 +175,13 @@ fun CalendarScreen(
             onOpenTaskUsed()
         }
     }
-    LaunchedEffect(signedIn) { if (signedIn) CalendarSync.syncNow() }
+    LaunchedEffect(signedIn) {
+        if (signedIn) {
+            CalendarSync.syncNow()
+            // People: to-dos I gave (their progress) and ones waiting for my yes.
+            com.agani.syncup.people.People.refreshSoon(context, 0)
+        }
+    }
 
     BackHandler(enabled = route != "home") {
         route = when (route) {
@@ -564,18 +571,31 @@ private fun TodoTab(onOpen: (Task) -> Unit, onTick: (Task) -> Unit, onDelete: (T
         secondsFrom = countdowns.mapNotNull { (_, c) -> c.msUntilUnderAnHour?.let { now + it } }.minOrNull(),
         onTick = { now = it },
     )
+    val mine = open.filterNot { it.given }
     val groups = listOf(
-        Triple("Overdue", true, open.filter { it.day in 1 until today }),
-        Triple("Today", false, open.filter { it.day == today }),
-        Triple("Tomorrow", false, open.filter { it.day == tomorrow }),
-        Triple("Later", false, open.filter { it.day > tomorrow }),
-        Triple("No date", false, open.filter { it.day == 0 }),
+        Triple("Overdue", true, mine.filter { it.day in 1 until today }),
+        Triple("Today", false, mine.filter { it.day == today }),
+        Triple("Tomorrow", false, mine.filter { it.day == tomorrow }),
+        Triple("Later", false, mine.filter { it.day > tomorrow }),
+        Triple("No date", false, mine.filter { it.day == 0 }),
     )
     LazyColumn(contentPadding = PaddingValues(top = 12.dp, bottom = 110.dp)) {
         item(key = "filters") {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChipLike("All ${CalendarStore.tasks.count { !it.done }}", null, filter == null) { filter = null }
-                CalendarStore.lists.forEach { l -> FilterChipLike(l.name, listColor(l), filter == l.id) { filter = if (filter == l.id) null else l.id } }
+                CalendarStore.lists.forEach { l -> FilterChipLike(listLabel(l), listColor(l), filter == l.id) { filter = if (filter == l.id) null else l.id } }
+            }
+        }
+        // People: to-dos waiting for my yes, and "Did you reach …?" — on top of everything.
+        item(key = "people-top") {
+            Spacer(Modifier.height(12.dp))
+            PeopleTodoTop(onOpen)
+        }
+        val given = open.filter { it.given }
+        if (given.isNotEmpty()) {
+            groupHeader("given", "Given to you · ${given.size}", false)
+            itemsIndexed(given, key = { _, t -> "g" + t.id }) { i, t ->
+                SwipeTaskRow(t, onOpen, onTick, onDelete, first = i == 0, last = i == given.lastIndex, countdown = countdownOf[t.id])
             }
         }
         if (countdowns.isNotEmpty()) {
@@ -753,7 +773,9 @@ internal fun SwipeTaskRow(
     t: Task, onOpen: (Task) -> Unit, onTick: (Task) -> Unit, onDelete: (Task) -> Unit,
     day: Int = t.day, first: Boolean = true, last: Boolean = true, countdown: Countdown? = null,
 ) {
+    val changeable = canChange(t)
     val state = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+        if (!changeable) return@rememberSwipeToDismissBoxState false
         when (v) {
             SwipeToDismissBoxValue.StartToEnd -> {
                 if (!t.done) onTick(t)
@@ -769,6 +791,8 @@ internal fun SwipeTaskRow(
     val red = MaterialTheme.colorScheme.error
     SwipeToDismissBox(
         state = state,
+        enableDismissFromStartToEnd = changeable,
+        enableDismissFromEndToStart = changeable,
         modifier = Modifier.padding(horizontal = 16.dp),
         backgroundContent = {
             // Only while swiping — at rest it would show as a coloured edge round the card's corners.
@@ -805,25 +829,32 @@ internal fun TaskRow(
     val cs = MaterialTheme.colorScheme
     val today = Days.today()
     val list = CalendarStore.list(t.listId)
+    val changeable = canChange(t)
+    val stripes = cs.surfaceContainer
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).cardSegment(first, last).clickable { onOpen(t) }.padding(start = 12.dp, end = 16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).cardSegment(first, last)
+            .then(if (t.busy) Modifier.busyStripes(stripes) else Modifier)
+            .clickable { onOpen(t) }.padding(start = 12.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(4.dp).height(36.dp).clip(RoundedCornerShape(2.dp)).background(listColor(list)))
+        // In progress (a call tapped, or a to-do I was given that's started): a half-filled amber box.
+        val half = t.inProgress && !t.done
         Box(
             Modifier.padding(horizontal = 12.dp).size(24.dp).clip(RoundedCornerShape(8.dp))
-                .background(if (t.done) indigo() else Color.Transparent)
-                .then(if (t.done) Modifier else Modifier.border(2.dp, cs.onSurfaceVariant, RoundedCornerShape(8.dp)))
-                .clickable { if (!t.done) onTick(t) else CalendarStore.uncomplete(t.id) },
+                .background(if (t.done) indigo() else if (half) com.agani.syncup.music.ToolTint.AMBER.tile else Color.Transparent)
+                .then(if (t.done) Modifier else Modifier.border(2.dp, if (half) com.agani.syncup.music.ToolTint.AMBER.icon else cs.onSurfaceVariant.copy(alpha = if (changeable) 1f else .35f), RoundedCornerShape(8.dp)))
+                .clickable(enabled = changeable) { if (!t.done) onTick(t) else CalendarStore.uncomplete(t.id) },
             contentAlignment = Alignment.Center,
         ) {
             if (t.done) Icon(Icons.Rounded.Check, "Done", tint = onIndigo(), modifier = Modifier.size(16.dp))
         }
         Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
             Text(
-                t.title, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                if (t.busy) "Busy" else t.title, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = if (t.done) cs.onSurfaceVariant else cs.onSurface, textDecoration = if (t.done) TextDecoration.LineThrough else null,
             )
+            Spaces_owner_line(t)
             val overdue = t.hasDate && day < today && !t.done
             val muted = cs.onSurfaceVariant
             val accent = indigo()
@@ -833,6 +864,7 @@ internal fun TaskRow(
                 if (countdown != null && !t.done) add(MetaBit(Icons.Rounded.HourglassBottom, countdown.left, accent, bold = true))
                 if (t.hasDate && t.reminders.isNotEmpty()) add(MetaBit(Icons.Rounded.Notifications, Reminders.short(t, t.reminders.min()), muted))
                 if (t.checklist.isNotEmpty()) add(MetaBit(null, "${t.checklist.count { it.done }} of ${t.checklist.size}", muted))
+                if (t.contactName.isNotBlank()) add(MetaBit(Icons.Rounded.Call, t.contactName, muted))
             }
             if (bits.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 3.dp)) {
@@ -847,8 +879,18 @@ internal fun TaskRow(
                     }
                 }
             }
+            TaskPeoplePills(t)
+            TaskCallButtons(t)
         }
     }
+}
+
+/** Someone else's shared list: whose it is, under the title ("Priya · Personal"). */
+@Composable
+private fun Spaces_owner_line(t: Task) {
+    val sp = com.agani.syncup.people.Spaces.spaceOf(t.id) ?: return
+    val who = com.agani.syncup.people.Spaces.info[sp]?.ownerName ?: return
+    Text("$who · ${CalendarStore.list(t.listId).name}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
 }
 
 // ============================================================================ the Tools tile's line

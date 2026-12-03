@@ -62,6 +62,7 @@ object CalendarStore {
         app = context.applicationContext
         val p = prefs()
         remindersOn = p.getBoolean("reminders_on", true)
+        remindShared = p.getStringSet("remind_shared", emptySet()).orEmpty().toSet()
         snoozeMinutes = p.getInt("snooze_min", 10)
         weekStartsMonday = p.getBoolean("week_monday", true)
         load()
@@ -79,8 +80,24 @@ object CalendarStore {
     fun waitingLocal(): List<Task> = tasks.filter { it.local && !it.phoneOnly }
 
     // ------------------------------------------------------------------ changes from the screens
-    fun save(task: Task) {
+    fun save(task0: Task) {
         val now = System.currentTimeMillis()
+        // A new to-do in a list someone shared with me takes that list's "s<id>:" id (so it syncs into their list).
+        val task = com.agani.syncup.people.Spaces.spaceOf(task0.listId)?.let { sp ->
+            if (all.none { it.id == task0.id } && com.agani.syncup.people.Spaces.spaceOf(task0.id) != sp) task0.copy(id = com.agani.syncup.people.Spaces.prefix(sp) + task0.id) else task0
+        } ?: task0
+        // Moved between my lists and a list someone shared with me (or between two shared lists): it becomes a new
+        // to-do there — the old one goes — so the two copies never get mixed up.
+        val before = all.firstOrNull { it.id == task.id }
+        if (before != null && !before.deleted && com.agani.syncup.people.Spaces.spaceOf(before.listId) != com.agani.syncup.people.Spaces.spaceOf(task.listId)) {
+            val sp = com.agani.syncup.people.Spaces.spaceOf(task.listId)
+            val fresh = java.util.UUID.randomUUID().toString().let { if (sp != null) com.agani.syncup.people.Spaces.prefix(sp) + it else it }
+            update {
+                all = all.map { if (it.id == task.id) it.copy(deleted = true, updatedMs = now, dirty = true) else it } +
+                    task.copy(id = fresh, updatedMs = now, dirty = true, local = !CalendarSync.signedIn)
+            }
+            return
+        }
         update {
             val old = all.firstOrNull { it.id == task.id }
             val local = old?.local ?: !CalendarSync.signedIn
@@ -117,6 +134,33 @@ object CalendarStore {
     fun uncomplete(id: String) {
         val t = all.firstOrNull { it.id == id } ?: return
         save(t.copy(done = false, doneMs = 0))
+    }
+
+    /** Call / Message / WhatsApp was tapped (or "Start"): in progress — only Done completes it. */
+    fun markProgress(id: String, via: String) {
+        val t = all.firstOrNull { it.id == id && !it.deleted } ?: return
+        save(t.copy(progressMs = System.currentTimeMillis(), progressVia = via))
+    }
+
+    // ---- People: a shared to-do rings on this phone only when its person turned "Remind me" on here
+    private var remindShared: Set<String> = emptySet()
+
+    fun remindsHere(id: String): Boolean = id in remindShared
+
+    fun setRemindHere(id: String, on: Boolean) {
+        remindShared = if (on) remindShared + id else remindShared - id
+        prefs().edit().putStringSet("remind_shared", remindShared).apply()
+        CalendarReminders.reschedule(app)
+        version++
+    }
+
+    /** A list someone shared with me isn't any more: its to-dos and the list leave this phone (nothing goes up). */
+    internal fun dropSpace(spaceId: Long) {
+        val p = com.agani.syncup.people.Spaces.prefix(spaceId)
+        update(sync = false) {
+            all = all.filterNot { it.id.startsWith(p) }
+            allLists = allLists.filterNot { it.id.startsWith(p) }
+        }
     }
 
     fun setStep(taskId: String, stepId: String, done: Boolean) {
@@ -269,9 +313,11 @@ object CalendarStore {
     }
 
     internal fun markAllDirty() {
+        // Lists others share with me aren't mine to send again.
+        fun foreign(id: String) = com.agani.syncup.people.Spaces.spaceOf(id) != null
         update(reschedule = false) {
-            all = all.map { if (!it.local && !it.phoneOnly) it.copy(dirty = true) else it }
-            allLists = allLists.map { if (!it.local && it.updatedMs > 1) it.copy(dirty = true) else it }
+            all = all.map { if (!it.local && !it.phoneOnly && !foreign(it.id)) it.copy(dirty = true) else it }
+            allLists = allLists.map { if (!it.local && it.updatedMs > 1 && !foreign(it.id)) it.copy(dirty = true) else it }
         }
     }
 
@@ -291,7 +337,9 @@ object CalendarStore {
         // here so they still show under it. Not uploaded unless the person changes the list.
         val shop = TaskList.oldShopping.id
         if (allLists.none { it.id == shop } && all.any { !it.deleted && it.listId == shop }) allLists = allLists + TaskList.oldShopping
-        tasks = all.filter { !it.deleted }
+        // A to-do in someone's shared list that they gave to me: I have my own copy ("Given to you"), so theirs hides.
+        val me = runCatching { com.agani.syncup.people.People.myId }.getOrDefault(0L)
+        tasks = all.filter { !it.deleted && !(me > 0 && it.assignTo == me && com.agani.syncup.people.Spaces.spaceOf(it.id) != null) }
         lists = allLists.filter { !it.deleted }.sortedWith(compareBy({ it.order }, { it.name }))
         version++
     }
@@ -344,6 +392,8 @@ object CalendarStore {
 
 /** Calendar's own sync: to-dos and lists, through the account sync (see [ItemSync]). */
 object CalendarSync : ItemSync("calendar", SyncType.CALENDAR, listOf("task", "tasklist")) {
+    override val spaceKind: String = "tasklist"
+    override suspend fun dropForeign(spaceId: Long) = CalendarStore.dropSpace(spaceId)
     override suspend fun pending(limit: Int) = CalendarStore.pendingChanges(limit)
     override suspend fun uploaded(sent: List<SyncChange>) = CalendarStore.markUploaded(sent)
     override suspend fun applyRemote(changes: List<SyncChange>) = CalendarStore.applyRemote(changes)

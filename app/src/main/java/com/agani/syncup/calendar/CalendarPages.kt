@@ -62,6 +62,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.Share
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -211,6 +213,8 @@ internal fun ListsPage(onBack: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     var editing by remember { mutableStateOf<TaskList?>(null) }
+    var sharing by remember { mutableStateOf<TaskList?>(null) }
+    var foreign by remember { mutableStateOf<TaskList?>(null) }
     var snoozeMenu by remember { mutableStateOf(false) }
     var weekMenu by remember { mutableStateOf(false) }
     val version = CalendarStore.version
@@ -222,12 +226,20 @@ internal fun ListsPage(onBack: () -> Unit, onDone: () -> Unit) {
             item {
                 Box(Modifier.fillMaxWidth().appCard(CardShape)) {
                     Column {
-                        CalendarStore.lists.forEach { l ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { editing = l }.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        CalendarStore.lists.filter { com.agani.syncup.people.Spaces.spaceOf(it.id) == null }.forEach { l ->
+                            // People: who it's shared with, and a Share button (signed in).
+                            val sp = com.agani.syncup.people.People.spaceFor("tasklist", l.id)
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { editing = l }.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)) {
                                 Box(Modifier.size(14.dp).clip(CircleShape).background(listColor(l)))
                                 Spacer(Modifier.width(14.dp))
-                                Text(l.name, fontSize = 15.sp, color = cs.onSurface, modifier = Modifier.weight(1f))
-                                Text("${counts[l.id] ?: 0}", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                    Text(l.name, fontSize = 15.sp, color = cs.onSurface)
+                                    Text(
+                                        "${counts[l.id] ?: 0} to-dos · " + (sp?.audience?.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name }?.let { "shared with $it" } ?: "only you"),
+                                        fontSize = 12.5.sp, color = cs.onSurfaceVariant, maxLines = 1,
+                                    )
+                                }
+                                if (CalendarSync.signedIn) com.agani.syncup.browser.ui.BarIcon(Icons.Rounded.Share, "Share ${l.name}", tint = indigo(), onClick = { sharing = l })
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
@@ -238,6 +250,35 @@ internal fun ListsPage(onBack: () -> Unit, onDone: () -> Unit) {
                             Text("New list", fontSize = 15.sp, color = indigo())
                         }
                     }
+                }
+            }
+            // Lists others share with me (People): their owner and my role.
+            val theirs = CalendarStore.lists.filter { com.agani.syncup.people.Spaces.spaceOf(it.id) != null }
+            if (theirs.isNotEmpty()) {
+                item { Section("Shared with you") }
+                item {
+                    Box(Modifier.fillMaxWidth().appCard(CardShape)) {
+                        Column {
+                            theirs.forEach { l ->
+                                val info = com.agani.syncup.people.Spaces.info[com.agani.syncup.people.Spaces.spaceOf(l.id)]
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { foreign = l }.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                    Box(Modifier.size(14.dp).clip(CircleShape).background(listColor(l)))
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(l.name, fontSize = 15.sp, color = cs.onSurface)
+                                        Text("${info?.ownerName ?: "Someone"}'s · ${counts[l.id] ?: 0} to-dos", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
+                                    }
+                                    com.agani.syncup.people.RoleChip(info?.role ?: "view")
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text(
+                        "Lists from others show in your Calendar and To-do with their colour. Hide any of them with the chips in To-do.",
+                        fontSize = 12.5.sp, lineHeight = 18.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                    )
                 }
             }
             item { Section("Done") }
@@ -296,6 +337,8 @@ internal fun ListsPage(onBack: () -> Unit, onDone: () -> Unit) {
         }
     }
 
+    ListsSheets(sharing, { sharing = null }, foreign, { foreign = null })
+
     editing?.let { l ->
         var name by remember(l.id) { mutableStateOf(l.name) }
         var color by remember(l.id) { mutableStateOf(l.color) }
@@ -327,9 +370,39 @@ internal fun ListsPage(onBack: () -> Unit, onDone: () -> Unit) {
             },
             dismissButton = {
                 Row {
-                    if (!isNew && l.id != "personal") TextButton(onClick = { CalendarStore.deleteList(l.id); editing = null }) { Text("Delete", color = cs.error) }
+                    val shared = com.agani.syncup.people.People.spaceFor("tasklist", l.id) != null
+                    if (!isNew && l.id != "personal") TextButton(onClick = {
+                        if (shared) android.widget.Toast.makeText(context, "Stop sharing it first (Share → Stop sharing).", android.widget.Toast.LENGTH_LONG).show()
+                        else CalendarStore.deleteList(l.id)
+                        editing = null
+                    }) { Text("Delete", color = cs.error) }
                     TextButton(onClick = { editing = null }) { Text("Cancel") }
                 }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ListsSheets(sharing: TaskList?, onSharingDone: () -> Unit, foreign: TaskList?, onForeignDone: () -> Unit) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    sharing?.let { l -> com.agani.syncup.people.ShareSheet("tasklist", l.id, l.name, l.syncJson(), onDismiss = onSharingDone) }
+    foreign?.let { l ->
+        val info = com.agani.syncup.people.Spaces.info[com.agani.syncup.people.Spaces.spaceOf(l.id)]
+        AlertDialog(
+            onDismissRequest = onForeignDone,
+            title = { Text(l.name) },
+            text = { Text("${info?.ownerName ?: "Someone"} shares this list with you. You're ${(info?.roleText ?: "a Viewer").let { if (it.startsWith("Busy")) "on Busy only" else "a${if (it.first() in "AEIOU") "n" else ""} $it" }}.") },
+            confirmButton = { TextButton(onClick = onForeignDone) { Text("OK") } },
+            dismissButton = {
+                if (info != null) TextButton(onClick = {
+                    scope.launch {
+                        com.agani.syncup.people.People.leaveSpace(context, info.id)?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
+                            ?: CalendarSync.syncNow()
+                        onForeignDone()
+                    }
+                }) { Text("Leave it", color = MaterialTheme.colorScheme.error) }
             },
         )
     }

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
@@ -144,21 +145,31 @@ internal fun ShoppingScreen(onBack: () -> Unit) {
     remember { ShoppingStore.init(context) }
     LaunchedEffect(Unit) { ShoppingSync.syncNow() }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    // People: a ledger opened from Split bill ("g<id>" a group's, "c<id>" two connections').
+    var ledger by rememberSaveable { mutableStateOf<String?>(null) }
     val open = openId?.let { ShoppingStore.list(it) }
     // The open list was deleted (here or on another phone): back to the lists.
     LaunchedEffect(openId, open == null) { if (openId != null && open == null) openId = null }
 
-    if (open != null) {
+    val lg = ledger
+    if (lg != null) {
+        BackHandler { ledger = null }
+        com.agani.syncup.people.LedgerScreen(
+            group = lg.takeIf { it.startsWith("g") }?.drop(1)?.toLongOrNull(),
+            connection = lg.takeIf { it.startsWith("c") }?.drop(1)?.toLongOrNull(),
+            onBack = { ledger = null },
+        )
+    } else if (open != null) {
         BackHandler { openId = null }
         ListPage(open, onBack = { openId = null })
     } else {
-        ShoppingHome(onBack = onBack, onOpen = { openId = it })
+        ShoppingHome(onBack = onBack, onOpen = { openId = it }, onLedger = { g, c -> ledger = if (g != null) "g$g" else "c$c" })
     }
 }
 
 // ============================================================================ Lists | Split bill
 @Composable
-private fun ShoppingHome(onBack: () -> Unit, onOpen: (String) -> Unit) {
+private fun ShoppingHome(onBack: () -> Unit, onOpen: (String) -> Unit, onLedger: (Long?, Long?) -> Unit = { _, _ -> }) {
     val cs = MaterialTheme.colorScheme
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
@@ -199,7 +210,7 @@ private fun ShoppingHome(onBack: () -> Unit, onOpen: (String) -> Unit) {
             if (tab == 0) {
                 ListsTab(onOpen = onOpen, onNew = { newList = true }, modifier = swipe)
             } else {
-                SplitBillTab(swipe)
+                SplitBillTab(swipe, onLedger = if (ShoppingSync.signedIn) onLedger else null)
             }
         }
     }
@@ -272,6 +283,15 @@ private fun FolderRow(l: ShopList, onOpen: () -> Unit, onRename: () -> Unit, onC
         else -> "$toBuy to buy · $bought bought"
     }
     val tint = l.tint
+    val shared = com.agani.syncup.people.Spaces.forList("shoplist", l.id)
+    val news = ShoppingStore.newFromOthers(l.id)
+    val foreign = com.agani.syncup.people.Spaces.spaceOf(l.id) != null
+    val subLine = when {
+        news != null -> "${news.second} ${news.third} ${news.first} thing${if (news.first == 1) "" else "s"} · $sub"
+        shared != null && !shared.mine -> "${shared.ownerName}'s" + (shared.groups.firstOrNull()?.let { g -> com.agani.syncup.people.People.group(g)?.name }?.let { " · through $it" } ?: "") + " · $sub"
+        shared != null -> "Shared · $sub"
+        else -> sub
+    }
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -282,8 +302,12 @@ private fun FolderRow(l: ShopList, onOpen: () -> Unit, onRename: () -> Unit, onC
             ToolTile(Icons.Rounded.Folder, tint)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(l.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sub, fontSize = 12.5.sp, color = cs.onSurfaceVariant, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(l.name, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    // A shared list changed since I last opened it: a blue dot, never a notification.
+                    if (news != null) Box(Modifier.padding(start = 6.dp).size(8.dp).clip(CircleShape).background(cs.primary))
+                }
+                Text(subLine, fontSize = 12.5.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Box(Modifier.padding(top = 7.dp).fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(cs.surfaceContainer)) {
                     if (total > 0 && bought > 0) {
                         Box(Modifier.fillMaxWidth(bought.toFloat() / total).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(tint.icon))
@@ -291,10 +315,11 @@ private fun FolderRow(l: ShopList, onOpen: () -> Unit, onRename: () -> Unit, onC
                 }
             }
             Spacer(Modifier.width(8.dp))
+            if (shared != null && !shared.mine) com.agani.syncup.people.RoleChip(shared.role)
             Icon(Icons.Rounded.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
         }
         Box(Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 8.dp)) {
-            ListMenu(menu, onDismiss = { menu = false }, onRename = onRename, onColour = onColour, onDelete = onDelete)
+            if (!foreign) ListMenu(menu, onDismiss = { menu = false }, onRename = onRename, onColour = onColour, onDelete = onDelete)
         }
     }
 }
@@ -421,12 +446,22 @@ private fun ListPage(list: ShopList, onBack: () -> Unit) {
         toBuy.filter { it.aisleOf == a }.sortedWith(compareBy({ it.order }, { it.name.lowercase() })).takeIf { it.isNotEmpty() }?.let { a to it }
     }
     val chips = ShoppingStore.suggestions(list.id)
+    // People: whose list, who it's shared with, and whether I can change it.
+    val shared = com.agani.syncup.people.Spaces.forList("shoplist", list.id)
+    val canEdit = com.agani.syncup.people.Spaces.spaceOf(list.id) == null || com.agani.syncup.people.Spaces.canEdit(list.id)
+    var sharing by remember { mutableStateOf(false) }
+    LaunchedEffect(list.id, ShoppingStore.version) { ShoppingStore.markOpened(list.id) }
 
     Box(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column(Modifier.fillMaxSize()) {
             ToolTopBar(list.name, onBack) {
-                BarIcon(Icons.Rounded.Share, "Share the list", enabled = all.isNotEmpty(), onClick = { shareText(context, shareListText(list, all)) })
-                Box {
+                // Share with People (my own lists, signed in) — the text share is in ⋮ then.
+                if (ShoppingSync.signedIn && com.agani.syncup.people.Spaces.spaceOf(list.id) == null) {
+                    BarIcon(Icons.Rounded.Groups, "Share with people", onClick = { sharing = true })
+                } else {
+                    BarIcon(Icons.Rounded.Share, "Share the list", enabled = all.isNotEmpty(), onClick = { shareText(context, shareListText(list, all)) })
+                }
+                if (com.agani.syncup.people.Spaces.spaceOf(list.id) == null) Box {
                     BarIcon(Icons.Rounded.MoreVert, "More", onClick = { menu = true })
                     ListMenu(
                         menu, onDismiss = { menu = false },
@@ -439,8 +474,9 @@ private fun ListPage(list: ShopList, onBack: () -> Unit) {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
             ) {
-                item(key = "add") { AddBar(onClick = { adding = true }) }
-                if (chips.isNotEmpty()) {
+                if (shared != null) item(key = "shared") { com.agani.syncup.people.SharedListHeader(shared, canEdit) }
+                if (canEdit) item(key = "add") { AddBar(onClick = { adding = true }) }
+                if (canEdit && chips.isNotEmpty()) {
                     item(key = "chips") {
                         Suggestions(chips, onPick = { p -> ShoppingStore.addItem(list.id, p.name, p.qty, p.unit, p.aisle) })
                     }
@@ -459,18 +495,18 @@ private fun ListPage(list: ShopList, onBack: () -> Unit) {
                     itemsIndexed(rows, key = { _, r -> r.id }) { i, r ->
                         ItemRow(
                             r, first = i == 0, last = i == rows.lastIndex, modifier = Modifier.animateItem(),
-                            onTick = { ShoppingStore.setBought(r.id, true) }, onOpen = { editingId = r.id },
+                            onTick = { if (canEdit) ShoppingStore.setBought(r.id, true) }, onOpen = { if (canEdit) editingId = r.id },
                         )
                     }
                 }
                 if (bought.isNotEmpty()) {
                     item(key = "h_bought") {
-                        AisleHead(Icons.Rounded.Check, "Bought · ${bought.size}", Modifier.animateItem(), action = "Clear", onAction = { ShoppingStore.clearBought(list.id) })
+                        AisleHead(Icons.Rounded.Check, "Bought · ${bought.size}", Modifier.animateItem(), action = if (canEdit) "Clear" else null, onAction = { ShoppingStore.clearBought(list.id) })
                     }
                     itemsIndexed(bought, key = { _, r -> r.id }) { i, r ->
                         ItemRow(
                             r, first = i == 0, last = i == bought.lastIndex, modifier = Modifier.animateItem(),
-                            onTick = { ShoppingStore.setBought(r.id, false) }, onOpen = { editingId = r.id },
+                            onTick = { if (canEdit) ShoppingStore.setBought(r.id, false) }, onOpen = { if (canEdit) editingId = r.id },
                         )
                     }
                 }
@@ -478,6 +514,7 @@ private fun ListPage(list: ShopList, onBack: () -> Unit) {
         }
     }
 
+    if (sharing) com.agani.syncup.people.ShareSheet("shoplist", list.id, list.name, list.syncJson(), onDismiss = { sharing = false })
     if (adding) ItemSheet(list.id, null, onDone = { adding = false })
     editingId?.let { id ->
         val item = all.firstOrNull { it.id == id }
@@ -587,8 +624,10 @@ private fun ItemRow(item: ShopItem, first: Boolean, last: Boolean, modifier: Mod
                 item.name, fontSize = 15.sp, color = if (done) cs.onSurfaceVariant else cs.onSurface,
                 textDecoration = if (done) TextDecoration.LineThrough else null, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            if (item.note.isNotBlank()) {
-                Text(item.note, fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+            val by = com.agani.syncup.people.Spaces.byName[item.id]
+            val small = listOfNotNull(item.note.takeIf { it.isNotBlank() }, by?.let { if (done) "Bought by $it" else "Added by $it" }).joinToString(" · ")
+            if (small.isNotBlank()) {
+                Text(small, fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
             }
         }
         Spacer(Modifier.width(10.dp))

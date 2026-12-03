@@ -65,7 +65,9 @@ object Cycle {
         if (::app.isInitialized) return
         app = context.applicationContext
         items.init(app)
-        val s = WellSync("cycle", SyncType.CYCLE, listOf(KIND_DAY, KIND_STOCK), items)
+        CycleShared.init(app)
+        // People (user, 3 Dec 2026): my diary can be shared with connections; diaries shared with me go to CycleShared.
+        val s = WellSync("cycle", SyncType.CYCLE, listOf(KIND_DAY, KIND_STOCK), items, spaceKind = "cycle", foreign = CycleShared)
         s.attach(app)
         items.sync = s
         items.onRemote = { schedule(app) }
@@ -130,14 +132,41 @@ object Cycle {
 
     internal fun removeStock(s: CycleStock) = items.delete(KIND_STOCK, s.id)
 
-    // ------------------------------------------------------------------ the daily reminder
+    /**
+     * Low stock onto a Shopping list she picks (People, user 3 Dec 2026: her tap, never automatic) — a list shared
+     * with someone else too. How many were added.
+     */
+    internal fun addLowToShopping(context: Context, listId: String): Int {
+        com.agani.syncup.shopping.ShoppingStore.init(context)
+        val low = stocks().filter { it.isLow }
+        low.forEach {
+            com.agani.syncup.shopping.ShoppingStore.addItem(
+                listId, it.name, 1.0, com.agani.syncup.shopping.QtyUnit.PACK.label, com.agani.syncup.shopping.Aisle.PERSONAL.id,
+            )
+        }
+        return low.size
+    }
+
+    // ------------------------------------------------------------------ the daily reminder (and shared diaries' heads-ups)
+    private fun local() = app.getSharedPreferences("cycle_local", Context.MODE_PRIVATE)
+
+    /** One alarm for my own daily note and every shared diary's heads-up: the soonest of them. */
     fun schedule(context: Context) {
         val ctx = context.applicationContext
         if (!::app.isInitialized) init(ctx)
         Wellbeing.cancelAlarm(ctx, Wellbeing.A_CYCLE_REMIND, Wellbeing.REQ_CYCLE)
         val s = settings
-        if (!s.remind || days().isEmpty() && stocks().isEmpty()) return
-        Wellbeing.alarm(ctx, Wellbeing.A_CYCLE_REMIND, Wellbeing.REQ_CYCLE, Wellbeing.nextAt(s.time))
+        val times = ArrayList<Long>()
+        if (s.remind && (days().isNotEmpty() || stocks().isNotEmpty())) times += Wellbeing.nextAt(s.time)
+        CycleShared.headsUpIds().forEach { times += Wellbeing.nextAt(CycleShared.headsUpTime(it)) }
+        val at = times.minOrNull() ?: return
+        Wellbeing.alarm(ctx, Wellbeing.A_CYCLE_REMIND, Wellbeing.REQ_CYCLE, at)
+    }
+
+    /** [minuteOfDay] today has come (up to 3 hours late, for a phone left asleep). */
+    private fun dueNow(minuteOfDay: Int, now: Long): Boolean {
+        val at = Wellbeing.atMinute(now, minuteOfDay)
+        return now >= at - 2 * 60_000L && now <= at + 3 * 3_600_000L
     }
 
     /** What today's reminder would say (null = nothing worth a notification). [discreet]: no period words. */
@@ -159,15 +188,32 @@ object Cycle {
     }
 
     internal fun remind(ctx: Context) {
+        if (!::app.isInitialized) init(ctx)
         val s = settings
-        if (s.remind && !Wellbeing.quietNow(ctx)) {
-            reminderText(s, state(), stocks(), day(FDays.today()) != null)?.let { text ->
+        val now = System.currentTimeMillis()
+        val today = FDays.today()
+        // My own daily note — once a day (the same alarm also serves shared diaries' heads-ups).
+        if (s.remind && dueNow(s.time, now) && local().getInt("own_sent", 0) != today) {
+            local().edit().putInt("own_sent", today).apply()
+            if (!Wellbeing.quietNow(ctx)) reminderText(s, state(), stocks(), day(today) != null)?.let { text ->
                 Wellbeing.notify(
                     ctx, Wellbeing.CH_CYCLE, Wellbeing.ID_CYCLE, if (s.discreet) "SyncUp" else "Cycle", text,
                     Wellbeing.open(ctx, "CYCLE", Wellbeing.ID_CYCLE, "today"), 0xFFE11D48,
                 )
             }
         }
+        // Someone's shared diary: a discreet heads-up before it starts (off unless turned on, per diary).
+        for (id in CycleShared.headsUpIds()) {
+            if (!dueNow(CycleShared.headsUpTime(id), now) || CycleShared.sentToday(id)) continue
+            CycleShared.markSent(id)
+            CycleShared.headsUpText(id)?.let { text ->
+                val nid = HEADS_UP_ID + (id and 0xFFF).toInt()
+                Wellbeing.notify(ctx, Wellbeing.CH_CYCLE, nid, "SyncUp", text, Wellbeing.open(ctx, "CYCLE", nid, "shared:$id"), 0xFFE11D48)
+            }
+        }
         schedule(ctx)
     }
+
+    /** Notification ids for shared diaries' heads-ups (one per diary). */
+    private const val HEADS_UP_ID = 0x6E8000
 }

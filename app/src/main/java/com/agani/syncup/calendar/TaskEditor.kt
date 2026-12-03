@@ -89,6 +89,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.agani.syncup.people.People
+import com.agani.syncup.people.Spaces
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -117,6 +120,18 @@ private val QUICK_TIMES = listOf(9 * 60, 12 * 60, 18 * 60, 21 * 60)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClose: () -> Unit) {
+    val original0 = remember(taskId) { taskId?.let { CalendarStore.task(it) } }
+    // Someone else's to-do I can only see (Viewer, Busy only): read-only, with a reminder of my own.
+    if (original0 != null && !canChange(original0)) {
+        ReadOnlyTask(original0, onClose)
+        return
+    }
+    TaskEditorBody(taskId, presetDay, presetTime, onClose)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TaskEditorBody(taskId: String?, presetDay: Int, presetTime: Int, onClose: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val original = remember(taskId) { taskId?.let { CalendarStore.task(it) } }
@@ -133,6 +148,14 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
     var customReminder by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // People: who it's given to, and the person to call or message (their number stays on this phone).
+    var assignTo by remember(taskId) {
+        mutableStateOf(original?.takeIf { it.assigned }?.let { AssignTo(it.assignTo, it.assignName, People.given(it.assignId)?.group) })
+    }
+    var assignSheet by remember { mutableStateOf(false) }
+    val startNumber = remember(taskId) { taskId?.let { com.agani.syncup.people.ContactNumbers.get(context, "task:$it") } }
+    var number by remember(taskId) { mutableStateOf(startNumber) }
+    val signedInPeople = CalendarSync.signedIn && People.state != null
     // A sheet or menu takes the focus off the title, so the keyboard doesn't come back when it closes.
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     LaunchedEffect(whenSheet, endPicker, repeatSheet, customRepeat, listSheet, addReminder, customReminder) {
@@ -143,10 +166,12 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
     var focusStep by remember { mutableStateOf<String?>(null) }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    fun changed() = t != start
+    fun changed() = t != start || number != startNumber ||
+        assignTo?.account != original?.takeIf { it.assigned }?.assignTo
     fun leave() = if (changed() && t.title.isNotBlank()) confirmLeave = true else onClose()
     fun save() {
         if (t.title.isBlank()) return
+        if (Spaces.spaceOf(t.listId) != null && !Spaces.canEdit(t.listId)) return
         val clean = t.copy(
             title = t.title.trim(),
             checklist = t.checklist.filter { it.text.isNotBlank() },
@@ -156,6 +181,35 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
             endTime = if (t.allDay) -1 else t.endTime,
         )
         CalendarStore.save(clean)
+        // The number stays on this phone, under the to-do's id (a move between lists gives it a new id).
+        val saved = CalendarStore.tasks.firstOrNull { it.id == clean.id } ?: CalendarStore.tasks.lastOrNull { it.title == clean.title && it.updatedMs >= clean.updatedMs }
+        saved?.let { com.agani.syncup.people.ContactNumbers.set(context, "task:${it.id}", if (it.contactName.isBlank()) null else number) }
+        // Given to someone: send it (new), send the changes (edited), or take it back (no one now).
+        val id = saved?.id ?: clean.id
+        val was = original?.takeIf { it.assigned }
+        val to = assignTo
+        when {
+            to != null && (was == null || was.assignTo != to.account) -> {
+                if (was != null) People.background(context) { People.cancelAssignment(context, was.assignId) }
+                People.background(context) {
+                    val task = CalendarStore.task(id) ?: return@background null
+                    People.assign(context, to.account, to.group, id, task.syncJson()).fold(
+                        onSuccess = { aid ->
+                            CalendarStore.task(id)?.let { CalendarStore.save(it.copy(assignId = aid, assignTo = to.account, assignName = to.name)) }
+                            null
+                        },
+                        onFailure = { it.message ?: "Couldn't give it to ${to.name}." },
+                    )
+                }
+            }
+            to == null && was != null -> {
+                People.background(context) { People.cancelAssignment(context, was.assignId) }
+                CalendarStore.task(id)?.let { CalendarStore.save(it.copy(assignId = 0, assignTo = 0, assignName = "")) }
+            }
+            to != null && was != null && changed() -> People.background(context) {
+                CalendarStore.task(id)?.let { People.editAssignment(context, was.assignId, it.syncJson()) }
+            }
+        }
         if (clean.reminders.isNotEmpty() && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -192,6 +246,11 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                if (t.given) {
+                    Banner("From ${t.fromName}" + (if (t.fromGroup.isNotBlank()) " · ${t.fromGroup}" else ""),
+                        "${t.fromName} gave you this. When you tick it, they see it's done.")
+                    Spacer(Modifier.height(10.dp))
+                }
                 // The title: big, underlined in Calendar's colour — no box round it.
                 BasicTextField(
                     value = t.title, onValueChange = { t = t.copy(title = it.take(300)) },
@@ -229,7 +288,11 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
                         val l = CalendarStore.list(t.listId)
                         Box(Modifier.size(10.dp).clip(CircleShape).background(listColor(l)))
                         Spacer(Modifier.width(6.dp))
-                        Text(l.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = indigo(), modifier = Modifier.padding(end = 10.dp))
+                        Text(listLabel(l), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = indigo(), maxLines = 1, modifier = Modifier.widthIn(max = 200.dp).padding(end = 10.dp))
+                    }
+                    // People: give it to a connection or someone in my groups (not one that was given to me).
+                    if (signedInPeople && !t.given) {
+                        Box(Modifier.dividerAbove(true, cs.outlineVariant)) { AssignLine(assignTo) { assignSheet = true } }
                     }
                     // Count down: only with a date (it counts to it).
                     EditRow(
@@ -299,6 +362,31 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
                             }
                         }
                     }
+                }
+                // Call · Message · WhatsApp: the person (synced by name), their number only on this phone.
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 10.dp)) {
+                    Icon(Icons.Rounded.Call, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Call or message someone", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant)
+                }
+                com.agani.syncup.people.ContactPersonEditor(
+                    name = t.contactName, number = number,
+                    onChange = { n, num ->
+                        t = t.copy(contactName = n)
+                        number = num
+                    },
+                    savedKey = original?.id?.takeIf { t.contactName == original.contactName && number == startNumber }?.let { "task:$it" },
+                )
+                // I gave it to someone: how far they are.
+                original?.takeIf { it.assigned }?.let { People.given(it.assignId) }?.let { a ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 10.dp)) {
+                        Text("Progress", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant)
+                    }
+                    AssignProgress(a)
+                    Text(
+                        if (a.doneMs > 0) "Done by ${a.toName} ✓" else "You can change it or take it back until ${a.toName} is done.",
+                        fontSize = 12.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 8.dp),
+                    )
                 }
                 // Notes and steps
                 Spacer(Modifier.height(18.dp))
@@ -443,7 +531,7 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
         ModalBottomSheet(onDismissRequest = { listSheet = false }, containerColor = cs.surfaceContainerLowest) {
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 20.dp)) {
                 SheetTitle("List")
-                CalendarStore.lists.forEach { l ->
+                CalendarStore.lists.filter { Spaces.spaceOf(it.id) == null || Spaces.canEdit(it.id) }.forEach { l ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
@@ -453,13 +541,18 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
                     ) {
                         Box(Modifier.size(14.dp).clip(CircleShape).background(listColor(l)))
                         Spacer(Modifier.width(14.dp))
-                        Text(l.name, fontSize = 15.sp, color = cs.onSurface, modifier = Modifier.weight(1f))
+                        Text(listLabel(l), fontSize = 15.sp, color = cs.onSurface, modifier = Modifier.weight(1f))
                         if (l.id == t.listId) Icon(Icons.Rounded.Check, null, tint = indigo())
                     }
                 }
             }
         }
     }
+
+    if (assignSheet) AssignSheet(assignTo, onPick = {
+        assignTo = it
+        assignSheet = false
+    }, onDismiss = { assignSheet = false })
 
     if (confirmLeave) {
         AlertDialog(
@@ -476,7 +569,15 @@ internal fun TaskEditor(taskId: String?, presetDay: Int, presetTime: Int, onClos
             containerColor = cs.surfaceContainerLowest,
             title = { Text("Delete this to-do?") },
             text = { Text(if (original.repeat.repeats) "It won't repeat any more." else "It goes from every phone you're signed in to.") },
-            confirmButton = { TextButton(onClick = { CalendarStore.delete(original.id); confirmDelete = false; onClose() }) { Text("Delete", color = cs.error) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (original.assigned) People.background(context) { People.cancelAssignment(context, original.assignId) }
+                    CalendarStore.delete(original.id)
+                    com.agani.syncup.people.ContactNumbers.set(context, "task:${original.id}", null)
+                    confirmDelete = false
+                    onClose()
+                }) { Text("Delete", color = cs.error) }
+            },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", color = indigo()) } },
         )
     }

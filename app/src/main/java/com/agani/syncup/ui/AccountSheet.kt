@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Cake
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
@@ -159,6 +160,20 @@ fun SettingsHome(
             Column(Modifier.fillMaxWidth().appCard(CardShape)) {
                 if (user != null) {
                     GroupRow(Icons.Rounded.Sync, "Sync", syncStatus()) { onPage(SettingsPage.SYNC) }
+                    Line()
+                }
+                // People, right under Sync (user, 3 Dec 2026): connections, groups, sharing and to-dos. Signed out it
+                // says what it needs.
+                run {
+                    @Suppress("UNUSED_VARIABLE") val v = com.agani.syncup.people.People.version
+                    val p = com.agani.syncup.people.People
+                    val n = p.requestCount
+                    GroupRow(
+                        Icons.Rounded.Groups, "People",
+                        if (user == null) "Sign in to use People"
+                        else "${p.connections.size} connection${if (p.connections.size == 1) "" else "s"} · ${p.groups.size} group${if (p.groups.size == 1) "" else "s"} · sharing & to-dos",
+                        badge = n.takeIf { it > 0 && user != null }?.let { "$it new" },
+                    ) { if (user == null) onSignIn() else onPage(SettingsPage.PEOPLE) }
                     Line()
                 }
                 GroupRow(

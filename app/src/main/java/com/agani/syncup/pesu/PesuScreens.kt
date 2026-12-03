@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -154,7 +155,7 @@ private fun cloudSized(url: String, side: Int, frame: Boolean = false): String {
     return url.substring(0, i + 8) + (if (frame) "so_0," else "") + "c_limit,w_$side,h_$side,q_auto/" + path
 }
 
-private fun timeText(ms: Long): String = when {
+internal fun timeText(ms: Long): String = when {
     ms <= 0 -> ""
     DateUtils.isToday(ms) -> DateFormat.getTimeInstance(DateFormat.SHORT).format(ms)
     DateUtils.isToday(ms + DateUtils.DAY_IN_MILLIS) -> "Yesterday"
@@ -173,7 +174,7 @@ private fun sameDay(a: Long, b: Long): Boolean {
     return x.get(Calendar.YEAR) == y.get(Calendar.YEAR) && x.get(Calendar.DAY_OF_YEAR) == y.get(Calendar.DAY_OF_YEAR)
 }
 
-private fun seconds(s: Double?): String {
+internal fun seconds(s: Double?): String {
     val t = (s ?: 0.0).toInt()
     return "%d:%02d".format(t / 60, t % 60)
 }
@@ -190,7 +191,7 @@ private fun Avatar(person: PesuPersonDto, size: Int = 44) {
 
 /** Asks for news every [everyMs] while shown, and at once on a Pesu push. */
 @Composable
-private fun Polling(everyMs: Long, refresh: suspend () -> Unit) {
+internal fun Polling(everyMs: Long, refresh: suspend () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -214,15 +215,18 @@ private fun openPage(context: android.content.Context, url: String, title: Strin
 // ============================================================================================== the page
 /**
  * Tools → Pesu: set up (18+, the rules) → my ID, chats and requests → a chat. [start] "chat:<id>" (from a
- * notification) opens that chat.
+ * notification) opens that chat; "group:<id>" a People group's chat (Talk → Groups).
  */
 @Composable
 fun PesuScreen(onBack: () -> Unit, start: String? = null, onStartUsed: () -> Unit = {}) {
     val context = LocalContext.current
     remember { Pesu.init(context) }
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
+    var openGroup by rememberSaveable { mutableStateOf<Long?>(null) }
     LaunchedEffect(start) {
-        start?.removePrefix("chat:")?.toLongOrNull()?.let { open = it }
+        if (start != null && start.startsWith("group:")) {
+            start.removePrefix("group:").toLongOrNull()?.let { open = null; openGroup = it }
+        } else start?.removePrefix("chat:")?.toLongOrNull()?.let { openGroup = null; open = it }
         if (start != null) onStartUsed()
     }
     LaunchedEffect(Unit) { Pesu.loadMe(context) }
@@ -241,12 +245,15 @@ fun PesuScreen(onBack: () -> Unit, start: String? = null, onStartUsed: () -> Uni
                 EmptyState(Icons.Rounded.Block, "Talk is for people aged 18 or over",
                     "From your date of birth, you can't use Talk yet.")
             }
-        } else PesuPages(onBack, open, { open = it }, me, scope)
+        } else PesuPages(onBack, open, { open = it }, openGroup, { openGroup = it }, me, scope)
     }
 }
 
 @Composable
-private fun PesuPages(onBack: () -> Unit, open: Long?, setOpen: (Long?) -> Unit, me: PesuMeDto?, scope: kotlinx.coroutines.CoroutineScope) {
+private fun PesuPages(
+    onBack: () -> Unit, open: Long?, setOpen: (Long?) -> Unit, openGroup: Long?, setOpenGroup: (Long?) -> Unit,
+    me: PesuMeDto?, scope: kotlinx.coroutines.CoroutineScope,
+) {
     val context = LocalContext.current
     when {
         !Pesu.loaded -> Gate(onBack) {
@@ -263,12 +270,20 @@ private fun PesuPages(onBack: () -> Unit, open: Long?, setOpen: (Long?) -> Unit,
             BackHandler { setOpen(null) }
             ChatScreen(thread, onBack = { setOpen(null); scope.launch { Pesu.refresh(context) } })
         }
-        else -> Home(onBack, onOpen = { setOpen(it) })
+        // Talk → Groups: a People group's chat. "Message privately" from it opens that 1:1 chat (Back: the list).
+        openGroup != null -> {
+            val id = openGroup
+            val thread = remember(id) { PesuGroupThread(context, id, Pesu.groups.firstOrNull { it.id == id }) }
+            BackHandler { setOpenGroup(null) }
+            GroupChatScreen(thread, onBack = { setOpenGroup(null); scope.launch { Pesu.refreshGroups(context) } },
+                onPrivate = { setOpenGroup(null); setOpen(it) })
+        }
+        else -> Home(onBack, onOpen = { setOpen(it) }, onOpenGroup = { setOpenGroup(it) })
     }
 }
 
 @Composable
-private fun Gate(onBack: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+internal fun Gate(onBack: () -> Unit, content: @Composable BoxScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ToolTopBar("Talk", onBack)
         Box(Modifier.weight(1f).fillMaxWidth()) { content() }
@@ -354,7 +369,7 @@ private fun Banned(onBack: () -> Unit) {
 // ============================================================================================== my ID, chats, requests
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit) {
+private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long) -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val me = Pesu.me ?: return
@@ -376,7 +391,14 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit) {
     val listInFront = rememberInFront()
     LaunchedEffect(listInFront) { Pesu.showingList = listInFront }
     DisposableEffect(Unit) { onDispose { Pesu.showingList = false } }
-    Polling(8_000) { error = Pesu.refresh(context); firstLoad = false }
+    // Signed in: the People groups' chats too (Talk → Groups).
+    val signedIn = me.account && com.agani.syncup.data.TokenStore(context).token() != null
+    var groupsError by remember { mutableStateOf<String?>(null) }
+    Polling(8_000) {
+        error = Pesu.refresh(context)
+        if (signedIn) groupsError = Pesu.refreshGroups(context)
+        firstLoad = false
+    }
 
     Box(Modifier.fillMaxSize().background(cs.surface)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -401,19 +423,25 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit) {
                 Text(if (me.requestsFirst) "New people send you a request first." else "Anyone with your ID can message you.",
                     fontSize = 13.sp, color = cs.onPrimaryContainer.copy(alpha = .8f))
             }
-            // ---- Chats | Requests | Blocked (user, 3 Dec 2026: blocked people in their own pill, Unblock right there)
+            // ---- Chats | Requests | Groups | Blocked (user, 3 Dec 2026: blocked people in their own pill, Unblock right
+            // there; Groups = my People groups' chats, before Blocked — signed in only)
             var blocked by remember { mutableStateOf<List<PesuPersonDto>?>(null) }
-            LaunchedEffect(tab) { if (tab == 2 || blocked == null) blocked = Pesu.blocked(context).getOrNull() ?: blocked }
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LaunchedEffect(tab) { if (tab == 3 || blocked == null) blocked = Pesu.blocked(context).getOrNull() ?: blocked }
+            LaunchedEffect(signedIn) { if (!signedIn && tab == 2) tab = 0 }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Chats") })
                 FilterChip(selected = tab == 1, onClick = { tab = 1 },
                     label = { Text(if (Pesu.requests.isEmpty()) "Requests" else "Requests · ${Pesu.requests.size}") })
-                FilterChip(selected = tab == 2, onClick = { tab = 2 },
+                if (signedIn) FilterChip(selected = tab == 2, onClick = { tab = 2 },
+                    label = { Text(Pesu.unreadGroups.takeIf { it > 0 }?.let { "Groups · $it" } ?: "Groups") })
+                FilterChip(selected = tab == 3, onClick = { tab = 3 },
                     label = { Text(blocked?.size?.takeIf { it > 0 }?.let { "Blocked · $it" } ?: "Blocked") })
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val rows = if (tab == 0) Pesu.chats else Pesu.requests
                 if (tab == 2) {
+                    GroupsList(onOpen = onOpenGroup, error = groupsError, onRetry = { scope.launch { groupsError = Pesu.refreshGroups(context) } })
+                } else if (tab == 3) {
                     val list = blocked
                     when {
                         list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -454,7 +482,8 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit) {
                 }
             }
         }
-        FloatingActionButton(
+        // New 1:1 chats only: group chats come from People's groups.
+        if (tab != 2) FloatingActionButton(
             onClick = { newChat = true },
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
         ) { Icon(Icons.Rounded.Add, "New chat") }
@@ -675,7 +704,7 @@ private class TalkRow(val key: String, val mine: Boolean, val atMs: Long, val ms
  * shows the moment it's sent (a clock until the server has it; "not sent · tap to try again" if it couldn't go).
  */
 @Composable
-private fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
+internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -1016,7 +1045,7 @@ private const val PENDING = 3
 
 /** A message's photo, video (with its length and ▶), file or voice note. */
 @Composable
-private fun TalkMedia(md: PesuMediaDto, fg: Color, onPicture: (String) -> Unit, onVideo: (String) -> Unit) {
+internal fun TalkMedia(md: PesuMediaDto, fg: Color, onPicture: (String) -> Unit, onVideo: (String) -> Unit) {
     val ratio = if ((md.width ?: 0) > 0 && (md.height ?: 0) > 0) md.width!!.toFloat() / md.height!! else 1f
     when (md.kind) {
         "image" -> AsyncImage(model = cloudSized(md.url, 600), contentDescription = "Photo", contentScale = ContentScale.Crop,
@@ -1082,7 +1111,7 @@ private val REASONS = listOf(
 )
 
 @Composable
-private fun ReportDialog(peer: PesuPersonDto, onDismiss: () -> Unit, onReport: (reason: String, note: String, block: Boolean) -> Unit) {
+internal fun ReportDialog(peer: PesuPersonDto, onDismiss: () -> Unit, onReport: (reason: String, note: String, block: Boolean) -> Unit) {
     var reason by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("") }
     var alsoBlock by remember { mutableStateOf(true) }

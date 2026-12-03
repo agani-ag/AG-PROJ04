@@ -32,6 +32,7 @@ data class LiveBanner(val id: Long, val title: String, val text: String, val lin
  *  - "pesu" in pesu:<me> → Talk (Pesu): from the server, the message itself / "seen"; open screens look again (and
  *    the tile's count, if no Talk screen is open);
  *  - "typing" in pesu:<me> → "typing…" / "recording a voice note…" / stopped, in that chat;
+ *  - "pesu" / "typing" in pg:<group> → a People group's Talk chat (Talk → Groups): its messages, read marks, typing;
  *  - "dev" in acct:<me> → my other devices (remote, send to my device) — devices/MyDevices.kt;
  *  - "sync" in acct:<me> → another of my devices changed something: fetch it now;
  *  - "banner" / "config" in all → the admin's banner, or a switch changed (fetch the config now).
@@ -107,8 +108,34 @@ object LiveRoutes {
                     if (Pesu.showingChat == 0L && !Pesu.showingList) Pesu.refreshSoon(app)
                 }
                 kind == "typing" && m.room.startsWith("pesu:") -> Pesu.typing(m.data.optLong("chat"), m.data.optString("what"))
+                // Talk → Groups: a People group's chat ("pg:<id>"). From the server, the message itself (shows at once),
+                // a change, a deletion, someone's read mark ("Seen by N"), or someone left; phones say they're typing.
+                kind == "pesu" && m.room.startsWith("pg:") -> {
+                    val groupId = m.data.optLong("group")
+                    if (m.from == "server") {
+                        when (m.data.optString("what")) {
+                            "message", "edited" -> m.data.optJSONObject("msg")?.let { o ->
+                                runCatching { gson.fromJson(o.toString(), PesuMessageDto::class.java) }.getOrNull()?.let { Pesu.groupIncoming(groupId, it) }
+                            }
+                            "deleted" -> Pesu.groupDeleted(groupId, m.data.optLong("id"))
+                            "seen" -> {
+                                Pesu.groupSeen(groupId, m.data.optLong("account"), m.data.optLong("upto"))
+                                return@on  // read marks change nothing else
+                            }
+                            "left" -> Pesu.groupLeft(groupId)
+                        }
+                    }
+                    Pesu.ping()
+                    // No Talk screen open: still keep the tile's count right.
+                    if (Pesu.showingGroup == 0L && Pesu.showingChat == 0L && !Pesu.showingList) Pesu.refreshSoon(app)
+                }
+                kind == "typing" && m.room.startsWith("pg:") -> Pesu.onGroupTyping(m.data.optLong("group"), m.from, m.data.optString("what"))
                 kind == "dev" && m.room.startsWith("acct:") -> MyDevices.handle(m)
                 kind == "sync" && m.room.startsWith("acct:") -> fetchSynced(m.data.optString("what"))
+                // People (Settings → People): a request, a group or a share changed for me — fetch People again.
+                kind == "people" && m.room.startsWith("acct:") -> com.agani.syncup.people.People.onLive(app)
+                // I joined a group: my ticket's rooms (its Talk chat) change.
+                kind == "live" && m.room.startsWith("acct:") && m.data.optString("what") == "rooms" -> Live.reconnect()
                 kind == "banner" && m.room == "all" -> banner = LiveBanner(
                     m.data.optLong("id", System.currentTimeMillis()), m.data.optString("title"), m.data.optString("text"), m.data.optString("link"),
                     full = m.data.optString("style") == "full", seconds = m.data.optInt("seconds", 5).coerceIn(1, 60),

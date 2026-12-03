@@ -208,6 +208,7 @@ fun ProfileScreen(
     var showRemovePin by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
     var showDeleteAccount by remember { mutableStateOf(false) }
+    var beforeDelete by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var showEngine by remember { mutableStateOf(false) }
     var showRemovedSites by remember { mutableStateOf(false) }
@@ -337,7 +338,8 @@ fun ProfileScreen(
                             title = "Delete account",
                             subtitle = "Erase your account and everything synced to it",
                             danger = true,
-                            onClick = { showDeleteAccount = true },
+                            // People first (user, 3 Dec 2026): hand over the groups I own, see what else goes.
+                            onClick = { beforeDelete = true },
                         )
                     }
 
@@ -941,6 +943,13 @@ fun ProfileScreen(
             onDismiss = { showHelp = false },
         )
     }
+    if (beforeDelete) com.agani.syncup.people.BeforeDeleteSheet(
+        onContinue = {
+            beforeDelete = false
+            showDeleteAccount = true
+        },
+        onDismiss = { beforeDelete = false },
+    )
     if (showDeleteAccount) {
         AlertDialog(
             containerColor = MaterialTheme.colorScheme.dialogSurface,

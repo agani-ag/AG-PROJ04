@@ -23,8 +23,8 @@ android {
         applicationId = "com.agani.syncup"
         minSdk = 24
         targetSdk = 36
-        versionCode = 16
-        versionName = "11"
+        versionCode = 17
+        versionName = "12"
         vectorDrawables { useSupportLibrary = true }
     }
 

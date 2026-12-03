@@ -237,7 +237,27 @@ data class Task(
     val dirty: Boolean = true,
     val local: Boolean = false,
     val phoneOnly: Boolean = false,
+    // ---- People (user, 3 Dec 2026)
+    /** A shared calendar seen as "Busy only": just its times (no title or notes). */
+    val busy: Boolean = false,
+    /** Given to me by someone ("as-<id>"): who, from which group, and the assignment. */
+    val fromId: Long = 0,
+    val fromName: String = "",
+    val fromGroup: String = "",
+    val fromAssign: Long = 0,
+    /** In progress: when I tapped Call / Message / WhatsApp (or Start), and which. Only Done completes it. */
+    val progressMs: Long = 0,
+    val progressVia: String = "",
+    /** I gave this to someone: the assignment, and who (it rings on their phone, not mine). */
+    val assignId: Long = 0,
+    val assignTo: Long = 0,
+    val assignName: String = "",
+    /** Call · Message · WhatsApp: the person's name (synced); their number stays on this phone (ContactNumbers). */
+    val contactName: String = "",
 ) {
+    val given: Boolean get() = fromAssign > 0
+    val assigned: Boolean get() = assignId > 0
+    val inProgress: Boolean get() = progressMs > 0 && !done
     val allDay: Boolean get() = time < 0
     val hasDate: Boolean get() = day > 0
 
@@ -301,6 +321,13 @@ data class Task(
         .put("reminders", JSONArray(reminders))
         .put("checklist", JSONArray(checklist.map { JSONObject().put("id", it.id).put("text", it.text).put("done", it.done) }))
         .put("done", done).put("done_ms", doneMs).put("done_count", doneCount).put("countdown", countdown).put("created_ms", createdMs)
+        .apply {
+            if (busy) put("busy", true)
+            if (fromAssign > 0) put("from", JSONObject().put("id", fromId).put("name", fromName).put("group", fromGroup).put("assign", fromAssign))
+            if (progressMs > 0) put("progress_ms", progressMs).put("progress_via", progressVia)
+            if (assignId > 0) put("assign", JSONObject().put("id", assignId).put("to", assignTo).put("name", assignName))
+            if (contactName.isNotBlank()) put("contact", JSONObject().put("name", contactName))
+        }
 
     fun storeJson(): JSONObject = syncJson().put("id", id).put("updated_ms", updatedMs).put("deleted", deleted)
         .put("dirty", dirty).put("local", local).put("phone_only", phoneOnly)
@@ -333,6 +360,17 @@ data class Task(
                 createdMs = o.optLong("created_ms", updatedMs),
                 updatedMs = updatedMs,
                 deleted = deleted,
+                busy = o.optBoolean("busy"),
+                fromId = o.optJSONObject("from")?.optLong("id") ?: 0,
+                fromName = o.optJSONObject("from")?.optString("name").orEmpty(),
+                fromGroup = o.optJSONObject("from")?.optString("group").orEmpty(),
+                fromAssign = o.optJSONObject("from")?.optLong("assign") ?: 0,
+                progressMs = o.optLong("progress_ms"),
+                progressVia = o.optString("progress_via"),
+                assignId = o.optJSONObject("assign")?.optLong("id") ?: 0,
+                assignTo = o.optJSONObject("assign")?.optLong("to") ?: 0,
+                assignName = o.optJSONObject("assign")?.optString("name").orEmpty(),
+                contactName = o.optJSONObject("contact")?.optString("name").orEmpty(),
             )
         }
 

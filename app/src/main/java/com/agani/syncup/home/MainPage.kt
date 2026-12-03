@@ -193,6 +193,7 @@ object SettingsPage {
     const val PARTNERS = "partners"
     const val CHAT = "chat"
     const val INBOX = "inbox"
+    const val PEOPLE = "people"
 }
 
 /**
@@ -1363,6 +1364,7 @@ private fun settingsIndex(signedIn: Boolean): List<SettingHit> {
             add(SettingHit("Username", "Setting · Account", Icons.Rounded.Person, "name sign in", SettingsPage.ACCOUNT))
             add(SettingHit("Change password", "Setting · Account", Icons.Rounded.Person, "password", SettingsPage.ACCOUNT))
             add(SettingHit("Delete account", "Setting · Account", Icons.Rounded.Person, "remove erase", SettingsPage.ACCOUNT))
+            add(SettingHit("People", "Setting · connections, groups, sharing", Icons.Rounded.Groups, "family friends group share connect ledger split assign", SettingsPage.PEOPLE))
             add(SettingHit("Sync on this phone", "Setting · Sync", Icons.Rounded.History, "sync backup devices", SettingsPage.SYNC,
                 checked = sync.enabled, onToggle = { sync.setSyncEnabled(it) }))
             add(SettingHit("Partners", "Your partners", Icons.Rounded.Groups, "partner school password", SettingsPage.PARTNERS))
@@ -1612,7 +1614,16 @@ private class CodeHit(val code: String, val kind: String?, val title: String, va
 /** Look a SYNC code up: 8 letters is a Talk ID; 6 is a Share file (asked of the server) or a Decide room (someone in it). */
 private suspend fun findCode(context: android.content.Context, code: String): CodeHit {
     val shown = com.agani.syncup.qr.Qr.syncShown(code)
-    if (code.length == 8) return CodeHit(code, com.agani.syncup.qr.Qr.PESU, "Message $shown on Talk", "Talk")
+    if (code.length == 8) {
+        // People (user, 3 Dec 2026): someone's connect code or a group's — else a Talk ID.
+        if (com.agani.syncup.data.TokenStore(context).token() != null) {
+            com.agani.syncup.people.People.lookup(context, code).getOrNull()?.takeIf { it.kind.isNotEmpty() }?.let { f ->
+                return if (f.kind == "group") CodeHit(code, com.agani.syncup.qr.Qr.PEOPLE, "Join the group ${f.name}", "People · ${f.members} members · $shown")
+                else CodeHit(code, com.agani.syncup.qr.Qr.PEOPLE, "Connect with ${f.name}", "People · $shown")
+            }
+        }
+        return CodeHit(code, com.agani.syncup.qr.Qr.PESU, "Message $shown on Talk", "Talk")
+    }
     com.agani.syncup.devices.Drops.fetch(context, code).getOrNull()?.let { d ->
         return CodeHit(code, com.agani.syncup.qr.Qr.DROP, "Get ${d.name}", "A file shared with SyncUp · $shown")
     }

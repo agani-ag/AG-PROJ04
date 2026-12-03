@@ -63,6 +63,15 @@ interface ApiService {
     @POST("browser/sync")
     suspend fun browserSync(@Header("Authorization") auth: String, @Body body: BrowserSyncRequest): BrowserSyncResponse
 
+    /** People and Talk's group chats (people/…, pesu/groups/…): plain JSON, read with Gson by the caller. */
+    @GET
+    suspend fun getJson(@Header("Authorization") auth: String, @retrofit2.http.Url url: String,
+                        @retrofit2.http.QueryMap query: Map<String, String> = emptyMap()): com.google.gson.JsonObject
+
+    @POST
+    suspend fun postJson(@Header("Authorization") auth: String, @retrofit2.http.Url url: String,
+                         @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
     /** Settings → Delete synced data (this phone keeps its own copy). */
     @POST("browser/sync/delete")
     suspend fun browserSyncDelete(@Header("Authorization") auth: String): SimpleOk

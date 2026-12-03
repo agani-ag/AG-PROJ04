@@ -67,7 +67,11 @@ object CalendarReminders {
         data class Fire(val at: Long, val task: String, val day: Int, val offset: Int)
         val fires = ArrayList<Fire>()
         for (t in CalendarStore.tasks) {
-            if (t.done || !t.hasDate || t.reminders.isEmpty()) continue
+            if (t.done || !t.hasDate || t.reminders.isEmpty() || t.busy) continue
+            // People: a to-do I gave someone rings on their phone, not mine; a shared list's to-do rings here only
+            // when "Remind me" is on for it on this phone.
+            if (t.assigned) continue
+            if (com.agani.syncup.people.Spaces.spaceOf(t.id) != null && !CalendarStore.remindsHere(t.id)) continue
             // Any number of minutes before — custom ones too, weeks before, or (all day) below 0 = later
             // on the day. A reminder N days before goes off for the days N days further on, so each one
             // looks at its own stretch of days.
@@ -136,7 +140,8 @@ object CalendarReminders {
         val today = Days.today()
         val whenText = (if (offset == SNOOZED) "Snoozed · " else "") + t.whenText(day, today)
         val steps = if (t.checklist.isNotEmpty()) " · ${t.checklist.count { it.done }} of ${t.checklist.size} steps done" else ""
-        val text = "$whenText · ${CalendarStore.list(t.listId).name}$steps"
+        val from = if (t.given) " · from ${t.fromName}" else ""
+        val text = "$whenText · ${CalendarStore.list(t.listId).name}$steps$from"
         val open = PendingIntent.getActivity(
             ctx, notificationId(taskId),
             Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_CALENDAR, taskId)
@@ -153,8 +158,17 @@ object CalendarReminders {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(open)
-            .addAction(0, "Done", actionPending(ctx, ACTION_DONE, taskId))
-            .addAction(0, "Snooze ${CalendarStore.snoozeMinutes} min", actionPending(ctx, ACTION_SNOOZE, taskId))
+            .apply {
+                // Call · Message · WhatsApp (the number is on this phone): those three instead of Done / Snooze.
+                val calls = com.agani.syncup.people.ContactActions.notificationActions(ctx, "task:$taskId")
+                if (calls.isNotEmpty()) {
+                    calls.forEach { (label, pi) -> addAction(0, label, pi) }
+                    if (calls.size < 3) addAction(0, "Done", actionPending(ctx, ACTION_DONE, taskId))
+                } else {
+                    addAction(0, "Done", actionPending(ctx, ACTION_DONE, taskId))
+                    addAction(0, "Snooze ${CalendarStore.snoozeMinutes} min", actionPending(ctx, ACTION_SNOOZE, taskId))
+                }
+            }
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(notificationId(taskId), n) }
     }

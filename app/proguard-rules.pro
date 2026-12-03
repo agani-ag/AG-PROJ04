@@ -46,3 +46,5 @@
 -keep class com.agani.syncup.devices.DropDto { *; }
 -keep class com.agani.syncup.devices.Drop*Dto { *; }
 -keep class com.agani.syncup.live.LiveTicketDto { *; }
+# ---- People (Settings → People): its server answers are read with Gson — keep the DTOs whole. ----
+-keep class com.agani.syncup.people.** { *; }

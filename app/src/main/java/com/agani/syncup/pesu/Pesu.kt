@@ -192,6 +192,104 @@ object Pesu {
         com.agani.syncup.live.Live.publish("pesu:$peerCode", org.json.JSONObject().put("kind", "typing").put("chat", chatId).put("what", "stop"))
     }
 
+    // ---- Talk → Groups (user, 3 Dec 2026): each People group is a group chat for its members on Talk (PesuGroups.kt)
+    /** My People groups' chats (signed in only; a group shows once 2 of its members are on Talk). */
+    val groups = mutableStateListOf<PesuGroupDto>()
+    var groupsLoaded by mutableStateOf(false)
+        private set
+    /** The group chat on screen (0 = none): its pushes need no notification. */
+    @Volatile var showingGroup = 0L
+    /** The group chat on screen (main thread): the server's live messages and read marks go straight to it. */
+    var openGroupThread: PesuGroupThread? = null
+
+    /** Who's typing in a group chat: their account, what ("" typing, "recording"), until when. */
+    data class GroupTyping(val account: Long, val what: String, val until: Long)
+    /** group id → the latest one typing there. */
+    val groupTyping = androidx.compose.runtime.mutableStateMapOf<Long, GroupTyping>()
+    private val groupTypingSent = HashMap<Long, Long>()
+
+    /** Groups with something unread (the Groups pill's count). */
+    val unreadGroups: Int get() = groups.count { it.unread > 0 }
+
+    /** The groups list (GET pesu/groups). Signed out there are none. An error to show, or null. */
+    suspend fun refreshGroups(context: Context): String? {
+        if (TokenStore(context).token() == null) {
+            groups.clear()
+            groupsLoaded = true
+            return null
+        }
+        return runCatching {
+            val o = groupGet(context, "pesu/groups")
+            val list = groupGson.fromJson(o, PesuGroupsResponse::class.java)?.groups.orEmpty()
+            groups.clear(); groups.addAll(list)
+            groupsLoaded = true
+            // Read here or on another phone: its notification goes.
+            list.filter { it.unread == 0 }.forEach { clearGroupNotice(context, it.id) }
+            null
+        }.getOrElse { it.message }
+    }
+
+    /** Someone in [groupId]'s chat is typing ([from] = the relay's "acct:<id>"), recording, or stopped ("stop"). */
+    fun onGroupTyping(groupId: Long, from: String, what: String) {
+        val account = from.removePrefix("acct:").toLongOrNull() ?: return
+        if (openGroupThread?.takeIf { it.groupId == groupId }?.me == account) return  // me, on another phone
+        if (what == "stop") {
+            if (groupTyping[groupId]?.account == account) groupTyping.remove(groupId)
+            return
+        }
+        groupTyping[groupId] = GroupTyping(account, what, System.currentTimeMillis() + 6_000)
+    }
+
+    /** I'm typing (or recording, [what]) in [groupId]'s chat — said to its room at most every 3 s. */
+    fun sendGroupTyping(groupId: Long, what: String = "") {
+        val now = System.currentTimeMillis()
+        if (now - (groupTypingSent[groupId] ?: 0) < 3_000) return
+        groupTypingSent[groupId] = now
+        com.agani.syncup.live.Live.publish("pg:$groupId", org.json.JSONObject().put("kind", "typing").put("group", groupId).put("what", what))
+    }
+
+    fun groupTypedAgain(groupId: Long) { groupTypingSent.remove(groupId) }
+
+    fun stopGroupTyping(groupId: Long) {
+        if (groupTypingSent.remove(groupId) == null) return
+        com.agani.syncup.live.Live.publish("pg:$groupId", org.json.JSONObject().put("kind", "typing").put("group", groupId).put("what", "stop"))
+    }
+
+    /** A message in [groupId]'s chat from the server (live): to the chat on screen. */
+    fun groupIncoming(groupId: Long, msg: PesuMessageDto) {
+        openGroupThread?.takeIf { it.groupId == groupId }?.onLive(msg)
+        if (groupTyping[groupId]?.account == msg.from?.account) groupTyping.remove(groupId)
+    }
+
+    fun groupDeleted(groupId: Long, id: Long) {
+        openGroupThread?.takeIf { it.groupId == groupId }?.onDeleted(id)
+    }
+
+    /** [account] read [groupId]'s chat up to [upto] (live): "Seen by N" follows. */
+    fun groupSeen(groupId: Long, account: Long, upto: Long) {
+        openGroupThread?.takeIf { it.groupId == groupId }?.onSeen(account, upto)
+    }
+
+    /** Someone left (or was removed from) the group: their messages went — the open chat fetches again. */
+    fun groupLeft(groupId: Long) {
+        openGroupThread?.takeIf { it.groupId == groupId }?.reloadSoon()
+    }
+
+    /** A group chat's push (on a background thread): what to show, or null. Muted groups get none from the server. */
+    suspend fun onGroupPush(context: Context, groupId: Long, what: String): PesuNotice? {
+        init(context)
+        pings++
+        if (groupId == showingGroup || what != "message") return null
+        if (TokenStore(context).token() == null) return null
+        refreshGroups(context)
+        refresh(context)
+        val g = groups.firstOrNull { it.id == groupId } ?: return null
+        val last = g.last
+        if (g.muted || g.unread <= 0 || last == null || last.blocked || last.mine) return null
+        val who = last.from?.name?.takeIf { it.isNotBlank() }
+        return PesuNotice(groupId, g.name, (if (who != null) "$who: " else "") + preview(last), g.unread, group = true)
+    }
+
     private fun setKey(context: Context, value: String?) {
         secure(context)?.edit()?.apply { if (value == null) remove(KEY) else putString(KEY, value) }?.apply()
     }
@@ -260,6 +358,8 @@ object Pesu {
         loaded = false
         chats.clear()
         requests.clear()
+        groups.clear()
+        groupTyping.clear()
         unread = 0
     }
 
@@ -297,7 +397,7 @@ object Pesu {
         requests.clear(); requests.addAll(r.requests)
         r.me?.let { took(context, it) }
         canFind = r.canFind
-        unread = r.chats.sumOf { it.unread } + r.requests.size
+        unread = r.chats.sumOf { it.unread } + r.requests.size + r.groupUnread
         // Read here or on another phone: its notification goes (and the app icon's count with it).
         r.chats.filter { it.unread == 0 }.forEach { com.agani.syncup.push.ChatNotices.clearTalk(context, it.id) }
         null
@@ -377,8 +477,8 @@ object Pesu {
     }
 }
 
-/** A notification to show for a Pesu push. */
-data class PesuNotice(val chatId: Long, val title: String, val text: String, val count: Int = 1)
+/** A notification to show for a Pesu push. [group]: [chatId] is a People group's chat (Talk → Groups). */
+data class PesuNotice(val chatId: Long, val title: String, val text: String, val count: Int = 1, val group: Boolean = false)
 
 /**
  * One Pesu chat on screen: its messages (newest page first, older on scrolling up), sending text, photos, videos and
@@ -528,32 +628,10 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
      * by the server, uploaded to Cloudinary, then sent with [caption].
      */
     suspend fun sendMedia(kind: String, uri: Uri?, file: File?, caption: String): String? {
-        uploadWhat = when (kind) { "image" -> "photo"; "video" -> "video"; "file" -> "file"; else -> "voice note" }
+        uploadWhat = uploadWord(kind)
         uploading = 0f
         try {
-            val source = when {
-                kind == "image" && uri != null -> {
-                    val bytes = withContext(Dispatchers.IO) { ChatConversation.shrink(context, uri) } ?: return "Couldn't read that photo."
-                    UploadSource.stream(context, "photo.jpg", "image/jpeg", bytes.size.toLong()) { ByteArrayInputStream(bytes) }
-                }
-                file != null -> UploadSource.stream(context, file.name, "audio/mp4", file.length()) { file.inputStream() }
-                uri != null -> UploadSource.of(context, uri)
-                else -> return "Nothing to send."
-            }
-            val signed = Pesu.call(context) { a, k ->
-                ApiClient.service.pesuMedia(a, k, JsonObject().apply { addProperty("kind", kind); addProperty("name", source.name) })
-            }
-            if (source.size > signed.maxBytes) return "That's too big to send (up to ${signed.maxBytes / (1024 * 1024)} MB)."
-            val result = CloudHttp.upload(signed.url, signed.params, source) { sent ->
-                if (source.size > 0) uploading = (sent.toFloat() / source.size).coerceIn(0f, 1f)
-            }
-            val body = JsonObject().apply {
-                addProperty("text", caption.trim())
-                add("media", JsonObject().apply {
-                    addProperty("kind", kind)
-                    add("result", JsonParser.parseString(result.toString()))
-                })
-            }
+            val body = uploadTalkMedia(context, kind, uri, file, caption) { uploading = it }
             return post(body)
         } catch (e: PesuException) {
             return e.message
@@ -565,5 +643,39 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
             uploading = null
             file?.delete()
         }
+    }
+}
+
+/** What's going up, in words ("Sending the photo…"). */
+internal fun uploadWord(kind: String): String = when (kind) { "image" -> "photo"; "video" -> "video"; "file" -> "file"; else -> "voice note" }
+
+/**
+ * A photo (made smaller first), a video or an audio file from the phone, or a recorded voice note ([file]): signed by
+ * the server, uploaded to Cloudinary — the message body to send ({text: [caption], media: {kind, result}}), for a 1:1
+ * chat or a group chat. Throws [PesuException] / [CloudException] with words to show.
+ */
+internal suspend fun uploadTalkMedia(context: Context, kind: String, uri: Uri?, file: File?, caption: String, progress: (Float) -> Unit): JsonObject {
+    val source = when {
+        kind == "image" && uri != null -> {
+            val bytes = withContext(Dispatchers.IO) { ChatConversation.shrink(context, uri) } ?: throw PesuException("Couldn't read that photo.")
+            UploadSource.stream(context, "photo.jpg", "image/jpeg", bytes.size.toLong()) { ByteArrayInputStream(bytes) }
+        }
+        file != null -> UploadSource.stream(context, file.name, "audio/mp4", file.length()) { file.inputStream() }
+        uri != null -> UploadSource.of(context, uri)
+        else -> throw PesuException("Nothing to send.")
+    }
+    val signed = Pesu.call(context) { a, k ->
+        ApiClient.service.pesuMedia(a, k, JsonObject().apply { addProperty("kind", kind); addProperty("name", source.name) })
+    }
+    if (source.size > signed.maxBytes) throw PesuException("That's too big to send (up to ${signed.maxBytes / (1024 * 1024)} MB).")
+    val result = CloudHttp.upload(signed.url, signed.params, source) { sent ->
+        if (source.size > 0) progress((sent.toFloat() / source.size).coerceIn(0f, 1f))
+    }
+    return JsonObject().apply {
+        addProperty("text", caption.trim())
+        add("media", JsonObject().apply {
+            addProperty("kind", kind)
+            add("result", JsonParser.parseString(result.toString()))
+        })
     }
 }

@@ -127,7 +127,9 @@ internal object ShoppingStore {
             return
         }
         val order = (allItems.filter { it.listId == listId && !it.deleted }.maxOfOrNull { it.order } ?: -1) + 1
-        saveItem(ShopItem(listId = listId, name = clean, qty = qty, unit = unit, aisle = aisle, note = note.trim(), order = order))
+        // In a list someone shared with me, a new item takes the list's "s<id>:" id (so it syncs into their list).
+        val prefix = com.agani.syncup.people.Spaces.spaceOf(listId)?.let { com.agani.syncup.people.Spaces.prefix(it) }.orEmpty()
+        saveItem(ShopItem(id = prefix + java.util.UUID.randomUUID().toString(), listId = listId, name = clean, qty = qty, unit = unit, aisle = aisle, note = note.trim(), order = order))
     }
 
     fun saveItem(item: ShopItem) {
@@ -243,12 +245,46 @@ internal object ShoppingStore {
         }
     }
 
-    /** Everything goes up again (sync switched back on). The untouched starting list stays put. */
+    /** Everything goes up again (sync switched back on). The untouched starting list stays put, and lists others
+     *  share with me aren't mine to send again. */
     internal fun markAllDirty() {
+        fun foreign(id: String) = com.agani.syncup.people.Spaces.spaceOf(id) != null
         update(sync = false) {
-            allLists = allLists.map { if (it.updatedMs > 1) it.copy(dirty = true) else it }
-            allItems = allItems.map { it.copy(dirty = true) }
+            allLists = allLists.map { if (it.updatedMs > 1 && !foreign(it.id)) it.copy(dirty = true) else it }
+            allItems = allItems.map { if (!foreign(it.id)) it.copy(dirty = true) else it }
         }
+    }
+
+    // ------------------------------------------------------------------ People: shared lists
+    /** A list someone shared with me isn't any more: it leaves this phone (nothing goes up). */
+    internal fun dropSpace(spaceId: Long) {
+        val p = com.agani.syncup.people.Spaces.prefix(spaceId)
+        update(sync = false) {
+            allLists = allLists.filterNot { it.id.startsWith(p) }
+            allItems = allItems.filterNot { it.id.startsWith(p) }
+        }
+    }
+
+    private fun seenPrefs() = app.getSharedPreferences("shopping_seen", Context.MODE_PRIVATE)
+
+    /** I opened [listId]: its blue dot goes. */
+    fun markOpened(listId: String) {
+        seenPrefs().edit().putLong(listId, System.currentTimeMillis()).apply()
+        version++
+    }
+
+    /**
+     * What others changed in a shared list since I last opened it: (how many, who, what — "ticked" / "added").
+     * Null = nothing new (no dot). No notification ever says it (user, 3 Dec 2026).
+     */
+    fun newFromOthers(listId: String): Triple<Int, String, String>? {
+        if (!ready) return null
+        val seen = seenPrefs().getLong(listId, 0L)
+        val changed = items.filter { it.listId == listId && it.updatedMs > seen && com.agani.syncup.people.Spaces.byName[it.id] != null }
+        if (changed.isEmpty() || seen == 0L && changed.size > 50) return null
+        val who = changed.maxBy { it.updatedMs }.let { com.agani.syncup.people.Spaces.byName[it.id].orEmpty() }
+        val ticked = changed.count { it.bought }
+        return Triple(changed.size, who, if (ticked == changed.size) "ticked" else "changed")
     }
 
     // ------------------------------------------------------------------ storage
@@ -321,6 +357,8 @@ internal object ShoppingStore {
 
 /** Shopping's own sync: lists and items, through the account sync (see [ItemSync]). */
 internal object ShoppingSync : ItemSync("shopping", SyncType.SHOPPING, listOf("shoplist", "shopitem")) {
+    override val spaceKind: String = "shoplist"
+    override suspend fun dropForeign(spaceId: Long) = ShoppingStore.dropSpace(spaceId)
     override suspend fun pending(limit: Int) = ShoppingStore.pendingChanges(limit)
     override suspend fun uploaded(sent: List<SyncChange>) = ShoppingStore.markUploaded(sent)
     override suspend fun applyRemote(changes: List<SyncChange>) = ShoppingStore.applyRemote(changes)

@@ -189,13 +189,26 @@ internal class WellItems(private val file: String) {
     }
 }
 
-/** A Wellbeing tool's own sync (Settings → Sync has a switch for each). */
-internal class WellSync(name: String, type: SyncType, kinds: List<String>, private val items: WellItems) : ItemSync(name, type, kinds) {
+/**
+ * A Wellbeing tool's own sync (Settings → Sync has a switch for each). Only Cycle can be shared through People
+ * ([spaceKind] "cycle"): a diary someone else shares with me goes to [foreign] (kept apart from my own), never into
+ * [items].
+ */
+internal class WellSync(
+    name: String,
+    type: SyncType,
+    kinds: List<String>,
+    private val items: WellItems,
+    override val spaceKind: String? = null,
+    private val foreign: ForeignStore? = null,
+) : ItemSync(name, type, kinds) {
     override suspend fun pending(limit: Int) = items.pendingChanges(limit)
     override suspend fun uploaded(sent: List<SyncChange>) = items.markUploaded(sent)
     override suspend fun applyRemote(changes: List<SyncChange>) = items.applyRemote(changes)
     override suspend fun markAllDirty() = items.markAllDirty()
     override suspend fun accountChanged(previous: String?, current: String) = items.accountChanged(previous)
+    override suspend fun applyForeign(spaceId: Long, changes: List<SyncChange>) { foreign?.apply(spaceId, changes) }
+    override suspend fun dropForeign(spaceId: Long) { foreign?.drop(spaceId) }
 }
 
 /** A JSON array of strings as a list. */

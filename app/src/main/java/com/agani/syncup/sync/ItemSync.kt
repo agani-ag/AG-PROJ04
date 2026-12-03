@@ -67,6 +67,22 @@ abstract class ItemSync(private val name: String, val type: SyncType, val kinds:
     /** Everything here goes up again (sync switched back on). */
     protected abstract suspend fun markAllDirty()
 
+    // ------------------------------------------------------------------ People: shared lists ("spaces")
+    /**
+     * This feature's kind of shared list ("tasklist", "shoplist", "cycle"), or null when it has none. Lists I share
+     * come back like my own items (same keys); lists others share with me come with their space's id, kept here
+     * under "s<id>:<key>" ([com.agani.syncup.people.Spaces]) so they never clash with mine.
+     */
+    open val spaceKind: String? = null
+
+    /** Items of a list someone else shares with me. By default stored like mine, with "s<id>:" keys. */
+    protected open suspend fun applyForeign(spaceId: Long, changes: List<SyncChange>) =
+        applyRemote(changes.map { com.agani.syncup.people.Spaces.toLocal(spaceId, it) })
+
+    /** A list someone shared with me isn't shared any more (or my role in it changed): its items leave this phone
+     *  — just removed, nothing goes up. */
+    protected open suspend fun dropForeign(spaceId: Long) {}
+
     fun attach(context: Context) {
         if (::prefs.isInitialized) return
         app = context.applicationContext
@@ -86,6 +102,7 @@ abstract class ItemSync(private val name: String, val type: SyncType, val kinds:
         val last = prefs.getString("account", null)
         if (last != accountId) {
             accountChanged(last, accountId)
+            forgetSpaces()
             prefs.edit().putString("account", accountId).putString("cursor", "").apply()
         }
         prefs.edit().putString("active", accountId).apply()
@@ -149,7 +166,14 @@ abstract class ItemSync(private val name: String, val type: SyncType, val kinds:
 
     /** The account's synced copy was erased: start over next time. */
     fun forgetCursor() {
-        if (::prefs.isInitialized) prefs.edit().putString("cursor", "").apply()
+        if (::prefs.isInitialized) prefs.edit().putString("cursor", "").putString("space_cursors", "{}").apply()
+    }
+
+    /** Another account: lists others shared with the last one leave this phone. */
+    private suspend fun forgetSpaces() {
+        val known = runCatching { org.json.JSONObject(prefs.getString("space_roles", "{}").orEmpty()) }.getOrDefault(org.json.JSONObject())
+        for (id in known.keys()) if (known.optString(id) != "owner") id.toLongOrNull()?.let { dropForeign(it) }
+        prefs.edit().putString("space_cursors", "{}").putString("space_roles", "{}").apply()
     }
 
     private suspend fun runSync(auth: String) {
@@ -157,18 +181,67 @@ abstract class ItemSync(private val name: String, val type: SyncType, val kinds:
         var rounds = 0
         while (rounds++ < 10) {
             val changes = pending(BATCH)
+            val cursors = if (spaceKind != null) spaceCursors() else null
             val resp = ApiClient.service.browserSync(
                 auth,
-                BrowserSyncRequest(deviceId, prefs.getString("cursor", "").orEmpty(), changes, tabs = null, kinds = kinds),
+                BrowserSyncRequest(
+                    deviceId, prefs.getString("cursor", "").orEmpty(),
+                    changes.map { com.agani.syncup.people.Spaces.toServer(it) }, tabs = null, kinds = kinds, spaces = cursors,
+                ),
             )
             uploaded(changes)
             if (changes.isNotEmpty()) syncedWhat(type)?.let { com.agani.syncup.live.LiveRoutes.synced(it) }
             applyRemote(resp.changes.orEmpty().filter { it.kind in kinds })
             prefs.edit().putString("cursor", resp.cursor.orEmpty()).apply()
+            val again = if (spaceKind != null) applySpaces(resp.spaces) else false
             lastSyncMs = System.currentTimeMillis()
             prefs.edit().putLong("last_sync_ms", lastSyncMs).apply()
-            if (changes.size < BATCH) break
+            if (changes.size < BATCH && !again) break
         }
+    }
+
+    private fun spaceCursors(): Map<String, String> {
+        val o = runCatching { org.json.JSONObject(prefs.getString("space_cursors", "{}").orEmpty()) }.getOrDefault(org.json.JSONObject())
+        return o.keys().asSequence().associateWith { o.optString(it) }
+    }
+
+    /**
+     * The shared lists in a sync answer: mine apply like my own items, others' under their "s<id>:" keys. A list
+     * that's gone (or whose role for me changed) leaves this phone. True = fetch again (a role changed: start over).
+     */
+    private suspend fun applySpaces(spaces: List<com.agani.syncup.data.SpaceSyncDto>?): Boolean {
+        if (spaces == null) return false
+        val mine = spaces.filter { it.kind == spaceKind }
+        val cursors = org.json.JSONObject(spaceCursors())
+        val known = runCatching { org.json.JSONObject(prefs.getString("space_roles", "{}").orEmpty()) }.getOrDefault(org.json.JSONObject())
+        val me = prefs.getString("active", null)?.toLongOrNull()
+        var again = false
+        for (s in mine) {
+            val id = s.id.toString()
+            val was = known.optString(id).takeIf { it.isNotEmpty() }
+            if (!s.mine && was != null && was != s.role) {
+                dropForeign(s.id)
+                cursors.remove(id)
+                known.put(id, s.role)
+                again = true
+                continue
+            }
+            val changes = s.changes.orEmpty().filter { it.kind in kinds }
+            com.agani.syncup.people.Spaces.rememberBy(s.id, s.mine, changes, me)
+            if (s.mine) applyRemote(changes) else applyForeign(s.id, changes)
+            s.cursor?.let { cursors.put(id, it) }
+            known.put(id, s.role)
+        }
+        val seen = mine.map { it.id.toString() }.toSet()
+        for (id in known.keys().asSequence().toList()) {
+            if (id in seen) continue
+            if (known.optString(id) != "owner") id.toLongOrNull()?.let { dropForeign(it) }
+            known.remove(id)
+            cursors.remove(id)
+        }
+        prefs.edit().putString("space_cursors", cursors.toString()).putString("space_roles", known.toString()).apply()
+        com.agani.syncup.people.Spaces.fromSync(spaceKind.orEmpty(), mine)
+        return again
     }
 
     companion object {

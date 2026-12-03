@@ -85,9 +85,12 @@ internal data class Habit(
     val paused: Boolean = false,
     val archived: Boolean = false,
     val created: Long = System.currentTimeMillis(),
+    /** Call · Message · WhatsApp (user, 3 Dec 2026): who — synced by name; the number stays on this phone. */
+    val contactName: String = "",
 ) {
     fun json(): JSONObject = JSONObject().put("name", name).put("icon", icon).put("color", color).put("freq", freq).put("days", days)
         .put("per_week", perWeek).put("times", times).put("remind", remind).put("paused", paused).put("archived", archived).put("created", created)
+        .apply { if (contactName.isNotBlank()) put("contact", JSONObject().put("name", contactName)) }
 
     fun dueOn(day: Int): Boolean = !paused && when (freq) {
         "days" -> days and (1 shl mondayIndex(day)) != 0
@@ -110,6 +113,7 @@ internal data class Habit(
         fun of(id: String, o: JSONObject) = Habit(
             id, o.optString("name"), o.optString("icon", "star"), o.optLong("color", 0xFFDB2777), o.optString("freq", "daily"), o.optInt("days", 0b1111111),
             o.optInt("per_week", 3), o.optInt("times", 1).coerceAtLeast(1), o.optInt("remind", -1), o.optBoolean("paused"), o.optBoolean("archived"), o.optLong("created"),
+            o.optJSONObject("contact")?.optString("name").orEmpty(),
         )
     }
 }
@@ -281,6 +285,36 @@ object Habits {
 
     internal fun notificationId(id: String) = Wellbeing.ID_HABIT + (id.hashCode() and 0xFFF) + 1
 
+    // ---- Call · Message · WhatsApp (people/Contacts.kt)
+    internal fun habitFor(id: String): Habit? = habit(id)
+
+    internal fun contactName(h: Habit): String = h.contactName.ifBlank { h.name }
+
+    internal fun notificationIdFor(id: String) = notificationId(id)
+
+    /** "In 15 min" after a call: the habit's reminder again, with its buttons. */
+    internal fun remindOne(ctx: Context, id: String) {
+        val h = habit(id) ?: return
+        if (done(h, FDays.today())) return
+        show(ctx, h)
+    }
+
+    private fun show(ctx: Context, h: Habit) {
+        val s = streak(h)
+        val calls = com.agani.syncup.people.ContactActions.notificationActions(ctx, "habit:${h.id}")
+        Wellbeing.notify(
+            ctx, Wellbeing.CH_HABITS, notificationId(h.id), if (calls.isNotEmpty()) h.name else "Time to ${h.name.lowercase()}",
+            if (s > 1) "$s-day streak — keep it going" else h.schedule(),
+            Wellbeing.open(ctx, "HABITS", notificationId(h.id)), h.color,
+            calls.ifEmpty {
+                listOf(
+                    "Done" to Wellbeing.action(ctx, Wellbeing.A_HABIT_DONE, 0x6E3000 + (h.id.hashCode() and 0xFFF), h.id),
+                    "Later" to Wellbeing.action(ctx, Wellbeing.A_HABIT_LATER, 0x6E4000 + (h.id.hashCode() and 0xFFF), h.id),
+                )
+            },
+        )
+    }
+
     private fun snoozeOf(id: String) = prefs().getLong("snooze_$id", 0L)
 
     /** Each habit's next reminder (a due day, not done yet). */
@@ -314,16 +348,7 @@ object Habits {
             if (due > now + 60_000L) continue
             prefs().edit().remove("snooze_${h.id}").apply()
             if (done(h, today) || isRest(h, today)) continue
-            val s = streak(h)
-            Wellbeing.notify(
-                ctx, Wellbeing.CH_HABITS, notificationId(h.id), "Time to ${h.name.lowercase()}",
-                if (s > 1) "$s-day streak — keep it going" else h.schedule(),
-                Wellbeing.open(ctx, "HABITS", notificationId(h.id)), h.color,
-                listOf(
-                    "Done" to Wellbeing.action(ctx, Wellbeing.A_HABIT_DONE, 0x6E3000 + (h.id.hashCode() and 0xFFF), h.id),
-                    "Later" to Wellbeing.action(ctx, Wellbeing.A_HABIT_LATER, 0x6E4000 + (h.id.hashCode() and 0xFFF), h.id),
-                ),
-            )
+            show(ctx, h)
         }
         // A reminder just sent comes again tomorrow, not now.
         schedule(ctx)
@@ -446,6 +471,7 @@ private fun HabitRow(h: Habit, day: Int, onOpen: (Habit) -> Unit) {
     val done = count >= h.times
     val rest = Habits.isRest(h, day)
     val streak = Habits.streak(h)
+    Column(Modifier.fillMaxWidth()) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable { onOpen(h) }.alpha(if (dueToday) 1f else .55f).padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
@@ -487,6 +513,43 @@ private fun HabitRow(h: Habit, day: Int, onOpen: (Habit) -> Unit) {
             }
         }
     }
+    // Call · Message · WhatsApp (a person on the habit): a tap is "in progress" today — only Done counts it (the
+    // streak too); "Did you reach …?" asks after a tap.
+    if (h.contactName.isNotBlank() && dueToday && !done && !rest) HabitCall(h, day)
+    }
+}
+
+@Composable
+private fun HabitCall(h: Habit, day: Int) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    var tick by remember { mutableIntStateOf(0) }
+    val progress = remember(tick, Habits.version) { com.agani.syncup.people.ContactNumbers.habitProgress(context, h.id, day) }
+    val hasNumber = remember(tick) { com.agani.syncup.people.ContactNumbers.get(context, "habit:${h.id}") != null }
+    Column(Modifier.fillMaxWidth().padding(start = 62.dp, end = 16.dp, bottom = 12.dp)) {
+        if (progress != null) {
+            Text(
+                "${com.agani.syncup.people.ContactActions.viaText(progress.first)} · ${clockText(progress.second)} — did you reach ${h.contactName}?",
+                fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = com.agani.syncup.music.ToolTint.AMBER.icon, modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        com.agani.syncup.people.ContactButtons("habit:${h.id}", onTapped = { tick++ })
+        if (!hasNumber) {
+            Text("The number is on your other phone. Pick it here (Edit habit) to call from this one.", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        }
+        if (progress != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                com.agani.syncup.people.SmallButton("Done", filled = true) {
+                    Habits.doneFromNotification(context, h.id)
+                    tick++
+                }
+                com.agani.syncup.people.SmallButton("Not yet", filled = false) {
+                    com.agani.syncup.people.ContactNumbers.setHabitProgress(context, h.id, day, null)
+                    tick++
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -511,6 +574,8 @@ private fun HabitSheet(existing: Habit?, onDone: (String) -> Unit) {
     val t = habitsTint()
     var h by remember { mutableStateOf(existing ?: Habit()) }
     var time by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var number by remember { mutableStateOf(existing?.let { com.agani.syncup.people.ContactNumbers.get(context, "habit:${it.id}") }) }
     ModalBottomSheet(onDismissRequest = { onDone("") }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerLowest) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Text(if (existing == null) "New habit" else "Edit habit", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = cs.onSurface, modifier = Modifier.padding(start = 20.dp, bottom = 10.dp))
@@ -547,10 +612,18 @@ private fun HabitSheet(existing: Habit?, onDone: (String) -> Unit) {
             PlusMinusLine("Times a day", "${h.times}", { h = h.copy(times = (h.times - 1).coerceAtLeast(1)) }, { h = h.copy(times = (h.times + 1).coerceAtMost(20)) }, sub = "Tap once each time")
             SwitchLine("Remind me", if (h.remind >= 0) timeText(h.remind) else "Off", h.remind >= 0, { on -> h = h.copy(remind = if (on) 9 * 60 else -1) })
             if (h.remind >= 0) TimeLine("At", h.remind, { time = true })
+            SheetLab("Call or message someone")
+            Box(Modifier.padding(horizontal = 20.dp)) {
+                com.agani.syncup.people.ContactPersonEditor(h.contactName, number, onChange = { n, num ->
+                    h = h.copy(contactName = n)
+                    number = num
+                })
+            }
             Spacer(Modifier.height(12.dp))
             BigButton("Save", enabled = h.name.isNotBlank(), onClick = {
                 if (h.name.isNotBlank()) {
                     Habits.save(h.copy(name = h.name.trim()))
+                    com.agani.syncup.people.ContactNumbers.set(context, "habit:${h.id}", if (h.contactName.isBlank()) null else number)
                     onDone("saved")
                 }
             })
