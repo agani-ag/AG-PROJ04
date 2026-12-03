@@ -24,6 +24,10 @@ interface ApiService {
     @POST("account/profile")
     suspend fun updateProfile(@Header("Authorization") auth: String, @Body body: ProfileUpdateRequest): ProfileResponse
 
+    /** Date of birth and gender (changeable any time) — about/AboutYou.kt. */
+    @POST("account/about")
+    suspend fun aboutUpdate(@Header("Authorization") auth: String, @Body body: com.google.gson.JsonObject): ProfileResponse
+
     /** Live "is this username free?" while typing. */
     @GET("account/username-check")
     suspend fun usernameCheck(@Header("Authorization") auth: String, @Query("u") username: String): UsernameCheckResponse
@@ -135,13 +139,151 @@ interface ApiService {
         @Body body: ActionRespondRequest,
     ): SimpleOk
 
-    /** Mint a one-time signed URL for the web chat page (opened in the WebView). */
-    @GET("chat/session")
-    suspend fun chatSession(@Header("Authorization") auth: String): ChatSessionResponse
-
     /** Unread admin-message count for the chat button badge. */
     @GET("chat/unread")
     suspend fun chatUnread(@Header("Authorization") auth: String): ChatUnreadResponse
+
+    // ---- Chat with admin, native (chat/ChatStore.kt): the person's thread, and the support agents' inbox ----
+    @GET("chat/thread")
+    suspend fun chatThread(
+        @Header("Authorization") auth: String,
+        @Query("after") after: Long? = null,
+        @Query("before") before: Long? = null,
+    ): com.agani.syncup.chat.ChatThreadDto
+
+    /** Edit ({body}) or delete one of my messages in my chat with admin — [action] "edit" / "delete". */
+    @POST("chat/messages/{id}/{action}")
+    suspend fun chatMessageChange(@Header("Authorization") auth: String, @Path("id") id: Long, @Path("action") action: String,
+                                  @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    /** Support: edit or delete one of support's messages in someone's chat. */
+    @POST("chat/inbox/{account}/messages/{id}/{action}")
+    suspend fun chatInboxMessageChange(@Header("Authorization") auth: String, @Path("account") account: Long, @Path("id") id: Long,
+                                       @Path("action") action: String, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    /** Talk: edit ({text}) or delete one of my messages — deleted for both, for good. */
+    @POST("pesu/chats/{chat}/messages/{id}/{action}")
+    suspend fun pesuMessageChange(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("chat") chat: Long,
+                                  @Path("id") id: Long, @Path("action") action: String,
+                                  @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    @POST("chat/send")
+    suspend fun chatSend(@Header("Authorization") auth: String, @Body body: com.google.gson.JsonObject): com.agani.syncup.chat.ChatSentDto
+
+    @POST("chat/typing")
+    suspend fun chatTyping(@Header("Authorization") auth: String): com.google.gson.JsonObject
+
+    @POST("chat/image")
+    suspend fun chatImage(@Header("Authorization") auth: String): com.agani.syncup.chat.ChatUploadDto
+
+    @GET("chat/inbox")
+    suspend fun chatInbox(@Header("Authorization") auth: String): com.agani.syncup.chat.InboxDto
+
+    @GET("chat/inbox/people")
+    suspend fun chatPeople(@Header("Authorization") auth: String, @Query("q") q: String? = null): com.agani.syncup.chat.PeopleDto
+
+    @GET("chat/inbox/{id}")
+    suspend fun chatInboxThread(
+        @Header("Authorization") auth: String,
+        @Path("id") id: Long,
+        @Query("after") after: Long? = null,
+        @Query("before") before: Long? = null,
+    ): com.agani.syncup.chat.ChatThreadDto
+
+    @POST("chat/inbox/{id}/reply")
+    suspend fun chatReply(@Header("Authorization") auth: String, @Path("id") id: Long, @Body body: com.google.gson.JsonObject): com.agani.syncup.chat.ChatSentDto
+
+    @POST("chat/inbox/{id}/typing")
+    suspend fun chatInboxTyping(@Header("Authorization") auth: String, @Path("id") id: Long): com.google.gson.JsonObject
+
+    @POST("chat/inbox/{id}/clear")
+    suspend fun chatClear(@Header("Authorization") auth: String, @Path("id") id: Long): com.google.gson.JsonObject
+
+    @POST("chat/inbox/{id}/image")
+    suspend fun chatInboxImage(@Header("Authorization") auth: String, @Path("id") id: Long): com.agani.syncup.chat.ChatUploadDto
+
+    // ---- Pesu, anonymous chat (pesu/Pesu.kt). Signed in: the Bearer token; signed out: the phone's Pesu key.
+    // A null header is left out.
+    @GET("pesu/me")
+    suspend fun pesuMe(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?): com.agani.syncup.pesu.PesuMeResponse
+
+    @POST("pesu/me")
+    suspend fun pesuSave(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuMeResponse
+
+    @POST("pesu/start")
+    suspend fun pesuStart(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuStartResponse
+
+    @POST("pesu/me/delete")
+    suspend fun pesuDelete(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?): com.google.gson.JsonObject
+
+    @POST("pesu/media")
+    suspend fun pesuMedia(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.agani.syncup.chat.ChatUploadDto
+
+    @GET("pesu/chats")
+    suspend fun pesuChats(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?): com.agani.syncup.pesu.PesuChatsResponse
+
+    @POST("pesu/chats/start")
+    suspend fun pesuStartChat(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuChatResponse
+
+    @POST("pesu/find")
+    suspend fun pesuFind(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuChatResponse
+
+    @GET("pesu/chats/{id}")
+    suspend fun pesuThread(
+        @Header("Authorization") auth: String?,
+        @Header("X-Pesu-Key") key: String?,
+        @Path("id") id: Long,
+        @Query("after") after: Long? = null,
+        @Query("before") before: Long? = null,
+    ): com.agani.syncup.pesu.PesuThreadResponse
+
+    @POST("pesu/chats/{id}/send")
+    suspend fun pesuSend(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuSentResponse
+
+    /** accept · decline · hide · report */
+    @POST("pesu/chats/{id}/{what}")
+    suspend fun pesuChatAction(
+        @Header("Authorization") auth: String?,
+        @Header("X-Pesu-Key") key: String?,
+        @Path("id") id: Long,
+        @Path("what") what: String,
+        @Body body: com.google.gson.JsonObject,
+    ): com.google.gson.JsonObject
+
+    /** block · unblock */
+    @POST("pesu/{what}")
+    suspend fun pesuBlock(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("what") what: String, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    // ---- Share across the internet (devices/Drops.kt): a file by code. Bearer and/or this install's id + secret.
+    @POST("drops/sign")
+    suspend fun dropSign(
+        @Header("Authorization") auth: String?, @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Secret") deviceSecret: String?, @Body body: com.google.gson.JsonObject,
+    ): com.agani.syncup.chat.ChatUploadDto
+
+    @POST("drops")
+    suspend fun dropCreate(
+        @Header("Authorization") auth: String?, @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Secret") deviceSecret: String?, @Body body: com.google.gson.JsonObject,
+    ): com.agani.syncup.devices.DropDto
+
+    @GET("drops/{code}")
+    suspend fun dropFetch(
+        @Header("Authorization") auth: String?, @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Secret") deviceSecret: String?, @Path("code") code: String,
+    ): com.agani.syncup.devices.DropDto
+
+    /** SyncUp Live: a ticket for the relay. Each header that's there adds its rooms; a null one is left out. */
+    @GET("live/ticket")
+    suspend fun liveTicket(
+        @Header("Authorization") auth: String?,
+        @Header("X-Pesu-Key") key: String?,
+        @Header("X-Device-Id") deviceId: String?,
+        @Header("X-Device-Secret") deviceSecret: String?,
+    ): com.agani.syncup.live.LiveTicketDto
+
+    @GET("pesu/blocked")
+    suspend fun pesuBlocked(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?): com.agani.syncup.pesu.PesuBlockedResponse
 
     // Notifications page. Signed in: the Bearer token. Signed out: this phone's id + secret (from
     // device/hello) instead — a null header is left out.

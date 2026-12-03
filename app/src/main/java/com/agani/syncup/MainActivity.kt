@@ -15,6 +15,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -31,6 +32,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.agani.syncup.auth.AuthViewModel
 import com.agani.syncup.data.AppPrefs
@@ -97,6 +99,10 @@ class MainActivity : FragmentActivity() {
 
     // Set when a chat entry point (button / bubble / push tap) asks us to open the chat screen.
     private val openChatRequest = mutableStateOf(false)
+    // A support agent's chat push: whose chat to open in the inbox.
+    private val openChatWith = mutableStateOf<Long?>(null)
+    // Chat was opened: refresh the unread badge when we're back.
+    private var chatOpened = false
 
     // Set when the media notification is tapped — open the Music player.
     private val openMusicRequest = mutableStateOf(false)
@@ -336,7 +342,37 @@ class MainActivity : FragmentActivity() {
 
     /** Pull a link (from a reminder/push tap) off the launch intent so we can open it after unlock. */
     private fun readDeepLink(intent: Intent?) {
+        // A QR code or link (qr/Qr.kt): syncup://decide|drop|pesu/<code> — join the room, fetch the file, message them.
+        intent?.data?.takeIf { it.scheme == "syncup" }?.let { uri ->
+            intent.data = null
+            com.agani.syncup.qr.Qr.parse(uri.toString())?.let { (kind, code) -> openQrLink(kind, code) }
+        }
         // Debug builds can look like a TV on a phone: --ez tv_preview true / false (home/TvMode).
+        readTvPreview(intent)
+    }
+
+    /** A SyncUp QR / link's [kind] and [code]: Decide joins the room, Share fetches the file, Pesu starts the chat. */
+    private fun openQrLink(kind: String, code: String) {
+                when (kind) {
+                    com.agani.syncup.qr.Qr.DECIDE -> {
+                        if (!com.agani.syncup.decide.TogetherOnline.join(code)) {
+                            android.widget.Toast.makeText(this, "That room code isn't right — ask for the QR again.", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        com.agani.syncup.decide.TogetherOnline.sheetOpen = true
+                        openToolRequest.value = com.agani.syncup.tools.ToolsPage.DECIDE.name to null
+                    }
+                    com.agani.syncup.qr.Qr.DROP -> {
+                        com.agani.syncup.devices.Drops.pendingCode = code
+                        openToolRequest.value = com.agani.syncup.tools.ToolsPage.QUICK_SHARE.name to null
+                    }
+                    com.agani.syncup.qr.Qr.PESU -> {
+                        com.agani.syncup.pesu.Pesu.pendingCode = code
+                        openToolRequest.value = com.agani.syncup.tools.ToolsPage.PESU.name to null
+                    }
+                }
+    }
+
+    private fun readTvPreview(intent: Intent?) {
         if (BuildConfig.DEBUG && intent?.hasExtra("tv_preview") == true) {
             com.agani.syncup.home.TvMode.setPreview(this, intent.getBooleanExtra("tv_preview", false))
             intent.removeExtra("tv_preview")
@@ -450,8 +486,12 @@ class MainActivity : FragmentActivity() {
         // "type" == "chat" = the FCM data payload delivered by the system tray when the app was
         // backgrounded (onMessageReceived isn't called then, so our extra isn't set).
         if (intent?.getBooleanExtra(EXTRA_OPEN_CHAT, false) == true || intent?.getStringExtra("type") == "chat") {
+            openChatWith.value = intent.getLongExtra(EXTRA_CHAT_WITH, 0L).takeIf { it > 0 }
+                ?: intent.getStringExtra("account_id")?.toLongOrNull()
             openChatRequest.value = true
             intent.removeExtra(EXTRA_OPEN_CHAT)
+            intent.removeExtra(EXTRA_CHAT_WITH)
+            intent.removeExtra("account_id")
             intent.removeExtra("type")
         }
         // A verification prompt: our foreground extra, or the system-tray data payload when the
@@ -527,6 +567,8 @@ class MainActivity : FragmentActivity() {
             chatEnabled = cfg.chatEnabled
             radioEnabled = cfg.radioEnabled
             signupEnabled = cfg.signupEnabled
+            com.agani.syncup.pesu.Pesu.setConfig(this@MainActivity, cfg.pesuEnabled, cfg.pesuTermsUrl, cfg.childSafetyUrl)
+            com.agani.syncup.live.Live.setUrl(this@MainActivity, cfg.liveUrl)
         }
 
         // One refresh that pulls everything the server can change. Two calls total: a combined
@@ -842,6 +884,11 @@ class MainActivity : FragmentActivity() {
                     videoPartyTab = true
                     toolsPage = com.agani.syncup.tools.ToolsPage.VIDEOS
                 }
+                // The group's files and photos live in SyncUp Share now (2 in 1, user 2 Dec 2026).
+                com.agani.syncup.group.GroupMode.SHARE, com.agani.syncup.group.GroupMode.PHOTOS -> {
+                    showRadio = false
+                    toolsPage = com.agani.syncup.tools.ToolsPage.QUICK_SHARE
+                }
                 else -> {
                     showRadio = false
                     toolsPage = com.agani.syncup.tools.ToolsPage.GROUP
@@ -947,6 +994,43 @@ class MainActivity : FragmentActivity() {
                 mainPage.searching = true
             }
         }
+        // Any QR scanned anywhere in SyncUp (qr/Qr.kt): a SyncUp code → its tool; a web address → a new tab;
+        // anything else (text, a Wi-Fi code) → shown with Copy.
+        var scannedText by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            com.agani.syncup.qr.Qr.router = { text ->
+                val found = com.agani.syncup.qr.Qr.parse(text)
+                when {
+                    found != null -> openQrLink(found.first, found.second)
+                    text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true) -> {
+                        toolsPage = null
+                        libraryPage = null
+                        mainTab = com.agani.syncup.home.MainTab.BROWSE
+                        tabManager.newTab(Section.NORMAL, text.trim())
+                    }
+                    else -> scannedText = text
+                }
+            }
+        }
+        scannedText?.let { text -> com.agani.syncup.qr.ScannedTextDialog(text) { scannedText = null } }
+
+        // SyncUp Live: the remote's Home goes to the main page; an admin switch changed → fetch the config now.
+        LaunchedEffect(Unit) {
+            com.agani.syncup.devices.MyDevices.onHome = {
+                showMusic = false
+                showRadio = false
+                showPartners = false
+                showNotifications = false
+                profilePage = null
+                showAccountSheet = false
+                libraryPage = null
+                toolsPage = null
+                mainTab = com.agani.syncup.home.MainTab.HOME
+            }
+            com.agani.syncup.live.LiveRoutes.onConfig = { runFullRefresh(silent = true) }
+            com.agani.syncup.live.LiveRoutes.onAccount = { runFullRefresh(silent = true) }
+        }
+
         // "Tools" asked for from anywhere is the main page (every tool is on it).
         LaunchedEffect(toolsPage) {
             if (toolsPage == com.agani.syncup.tools.ToolsPage.HOME) {
@@ -969,34 +1053,52 @@ class MainActivity : FragmentActivity() {
             toolsPage = null
         }
 
-        // A chat entry point (button / bubble / push tap) wants the chat screen: fetch the one-time
-        // chat URL and open it in the WebView (no Home, no nested Chat action).
-        // NOTE: do the suspend call FIRST and reset the flag AFTER — resetting first would change
-        // this effect's key and cancel the coroutine mid-request.
+        // A chat entry point (settings row / push tap) wants Chat: it's its own screen now (ChatActivity, code 16) —
+        // a support agent gets the inbox (straight into a person's chat from their push). The unread badge
+        // refreshes when we're back.
         LaunchedEffect(openChatRequest.value, state.isLoggedIn, state.user) {
             if (openChatRequest.value && state.isLoggedIn && state.user != null) {
-                val result = vm.chatSessionUrl()
                 openChatRequest.value = false
-                result.onSuccess { url ->
-                    if (url.isNotBlank()) {
-                        startActivity(
-                            WebViewActivity.intent(
-                                this@MainActivity, url, "Chat with admin",
-                            ),
-                        )
-                        vm.refreshChatUnread()
-                    }
-                }.onFailure {
-                    android.widget.Toast.makeText(
-                        this@MainActivity, it.message ?: "Couldn't open chat.",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
+                chatOpened = true
+                startActivity(
+                    com.agani.syncup.chat.ChatActivity.intent(
+                        this@MainActivity, agent = state.user?.chatAgent == true, with = openChatWith.value,
+                    ),
+                )
+                openChatWith.value = null
+            }
+        }
+        val chatLife = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(chatLife) {
+            chatLife.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                if (chatOpened) {
+                    chatOpened = false
+                    vm.refreshChatUnread()
                 }
             }
         }
 
         // The app opens straight into the browser. Login is optional and only adds SyncUp features.
         val loggedIn = state.isLoggedIn && state.user != null
+
+        // About you (date of birth, gender): the account's when signed in, the phone's otherwise; signing in fills
+        // what the account doesn't have yet from the phone.
+        LaunchedEffect(state.user) {
+            com.agani.syncup.about.AboutYou.onAccountUser = { vm.applyUser(it) }
+            com.agani.syncup.about.AboutYou.setAccount(this@MainActivity, state.user.takeIf { loggedIn })
+            // Tools → Remote shows once a TV is signed in to this account.
+            com.agani.syncup.devices.MyDevices.accountHasTv = loggedIn && state.user?.hasTv == true
+            com.agani.syncup.about.AboutYou.fillAccountBlanks(this@MainActivity)
+        }
+
+        // Pesu: signing in brings this phone's anonymous ID into the account; signing out forgets the account's.
+        var pesuWasIn by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(loggedIn) {
+            if (loggedIn) com.agani.syncup.pesu.Pesu.joinAccountIfNeeded(this@MainActivity)
+            else if (pesuWasIn == true) com.agani.syncup.pesu.Pesu.signedOut()
+            if (pesuWasIn != null && pesuWasIn != loggedIn) com.agani.syncup.live.Live.reconnect()  // rooms of who's signed in
+            pesuWasIn = loggedIn
+        }
 
         // Live stations are for everyone, signed in or not, while the admin has them on. When the admin
         // turns them off, a station that's still playing stops. Songs carry on.
@@ -1082,7 +1184,8 @@ class MainActivity : FragmentActivity() {
                     showRadio = true
                 }
                 com.agani.syncup.home.HomeTool.GROUP -> {
-                    // In a group: what it's doing now. Not in one: the Group page (never a dead end).
+                    // No Group tile any more (user, 2 Dec 2026) — this is "You're in a group" (Happening now): what it's
+                    // doing now. Not in one: the Group page (never a dead end).
                     if (com.agani.syncup.group.GroupLink.inGroup) com.agani.syncup.group.GroupLink.requestOpen()
                     else toolsPage = com.agani.syncup.tools.ToolsPage.GROUP
                 }
@@ -1096,6 +1199,9 @@ class MainActivity : FragmentActivity() {
                 com.agani.syncup.home.HomeTool.SLEEP -> toolsPage = com.agani.syncup.tools.ToolsPage.SLEEP
                 com.agani.syncup.home.HomeTool.BREAKS -> toolsPage = com.agani.syncup.tools.ToolsPage.BREAKS
                 com.agani.syncup.home.HomeTool.MOOD -> toolsPage = com.agani.syncup.tools.ToolsPage.MOOD
+                com.agani.syncup.home.HomeTool.CYCLE -> toolsPage = com.agani.syncup.tools.ToolsPage.CYCLE
+                com.agani.syncup.home.HomeTool.PESU -> toolsPage = com.agani.syncup.tools.ToolsPage.PESU
+                com.agani.syncup.home.HomeTool.REMOTE -> toolsPage = com.agani.syncup.tools.ToolsPage.REMOTE
             }
         }
 
@@ -1475,6 +1581,13 @@ class MainActivity : FragmentActivity() {
                         com.agani.syncup.tools.ToolsPage.MOOD -> com.agani.syncup.wellbeing.MoodScreen(
                             onBack = { toolsPage = null }, start = toolArg, onStartUsed = { toolArg = null },
                         )
+                        com.agani.syncup.tools.ToolsPage.CYCLE -> com.agani.syncup.wellbeing.CycleScreen(
+                            onBack = { toolsPage = null }, start = toolArg, onStartUsed = { toolArg = null },
+                        )
+                        com.agani.syncup.tools.ToolsPage.PESU -> com.agani.syncup.pesu.PesuScreen(
+                            onBack = { toolsPage = null }, start = toolArg, onStartUsed = { toolArg = null },
+                        )
+                        com.agani.syncup.tools.ToolsPage.REMOTE -> com.agani.syncup.devices.DevicesScreen(onBack = { toolsPage = null })
                         com.agani.syncup.tools.ToolsPage.QUICK_SHARE -> com.agani.syncup.quickshare.QuickShareScreen(
                             onBack = { toolsPage = null },
                             onOpenDownloads = { libraryPage = LibraryPage.DOWNLOADS },
@@ -1534,6 +1647,18 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        // SyncUp Live: what my other devices send here, and the admin's banner — over every page.
+        val openFromLive: (String) -> Unit = { url ->
+            toolsPage = null
+            libraryPage = null
+            mainTab = com.agani.syncup.home.MainTab.BROWSE
+            tabManager.newTab(Section.NORMAL, url)
+        }
+        com.agani.syncup.devices.IncomingFromDevice(onOpenUrl = openFromLive)
+        com.agani.syncup.devices.LiveBannerCard(
+            onOpenUrl = openFromLive,
+            modifier = Modifier.statusBarsPadding(),
+        )
     }
 
     private fun promptBiometric(onSuccess: () -> Unit) {
@@ -1603,6 +1728,8 @@ class MainActivity : FragmentActivity() {
     companion object {
         /** Intent extra: when true, MainActivity opens the chat screen (used by chat push taps). */
         const val EXTRA_OPEN_CHAT = "extra_open_chat"
+        /** With [EXTRA_OPEN_CHAT], for support agents: the account whose chat to open. */
+        const val EXTRA_CHAT_WITH = "extra_chat_with"
         /** A link tapped in another app (OpenLinkActivity): open it in a new Normal tab. */
         const val EXTRA_OPEN_LINK = "extra_open_link"
 

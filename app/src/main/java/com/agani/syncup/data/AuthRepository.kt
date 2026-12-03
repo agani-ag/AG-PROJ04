@@ -156,19 +156,6 @@ class AuthRepository(private val tokenStore: TokenStore) {
         Result.failure(e)
     }
 
-    /** One-time signed URL for the web chat page (opened in the in-app WebView). */
-    suspend fun chatSessionUrl(): Result<String> =
-        // No runCatching here: it would also swallow coroutine CancellationException and surface it
-        // as a bogus "coroutine scope left the composition" error. Catch only real network/HTTP errors.
-        try {
-            Result.success(ApiClient.service.chatSession("Bearer ${tokenStore.token().orEmpty()}").url)
-        } catch (e: retrofit2.HttpException) {
-            // 404 → the server this app is pointed at has no chat endpoint (e.g. still production).
-            Result.failure(Exception("Chat unavailable (HTTP ${e.code()}). The app may be pointed at a server without chat."))
-        } catch (e: java.io.IOException) {
-            Result.failure(Exception("Can't reach the server. Check the connection / base URL."))
-        }
-
     /** Unread admin-message count for the chat badge. */
     suspend fun chatUnread(): Result<Int> = runCatching {
         ApiClient.service.chatUnread("Bearer ${tokenStore.token().orEmpty()}").count
@@ -218,6 +205,11 @@ class AuthRepository(private val tokenStore: TokenStore) {
         val body = e.response()?.errorBody()?.string().orEmpty()
         gson.fromJson(body, com.google.gson.JsonObject::class.java)?.get("message")?.asString
     }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** A newer copy of the signed-in user (e.g. after About you was saved): kept with the session. */
+    fun keepUser(user: User) {
+        restore()?.let { persist(it.copy(user = user)) }
+    }
 
     private fun persist(session: Session) {
         tokenStore.saveToken(session.token)

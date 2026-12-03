@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -125,6 +126,19 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
     var afterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Send → Text or link: the "Send text" screen, and what's typed there (kept while it's being sent).
     var composing by rememberSaveable { mutableStateOf(false) }
+    // Over the internet (devices/InternetShare.kt): the files to send (empty = start there), and files shared in
+    // from another app waiting for "nearby or over the internet?".
+    var internet by remember { mutableStateOf<List<Uri>?>(null) }
+    var sharedWhere by remember { mutableStateOf<List<Uri>?>(null) }
+    // A Share code from a QR / link: straight to "Receive with a code".
+    var receiveCode by remember { mutableStateOf<String?>(null) }
+    val pendingCode = com.agani.syncup.devices.Drops.pendingCode
+    LaunchedEffect(pendingCode) {
+        if (pendingCode != null) {
+            receiveCode = pendingCode
+            com.agani.syncup.devices.Drops.pendingCode = null
+        }
+    }
     var draft by rememberSaveable { mutableStateOf("") }
     var draftSecret by rememberSaveable { mutableStateOf(false) }
 
@@ -201,7 +215,7 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
     LaunchedEffect(sharedIn) {
         if (sharedIn.isNotEmpty()) {
             QuickShare.sharedIn = emptyList()
-            if (!QuickShare.busy) send(sharedIn)
+            if (!QuickShare.busy) sharedWhere = sharedIn
         }
     }
 
@@ -272,8 +286,11 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
     Box(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column(Modifier.fillMaxSize()) {
             ToolTopBar(if (writing) "Send text" else "SyncUp Share", onBack = ::back)
+            val inGroup = com.agani.syncup.group.GroupLink.inGroup
             when (QuickShare.phase) {
-                QsPhase.IDLE -> if (writing) TextComposer(
+                // In a group: its files and photos are here (2 in 1, user 2 Dec 2026) — sending to one phone waits.
+                QsPhase.IDLE -> if (inGroup && !writing) com.agani.syncup.group.GroupInShare()
+                else if (writing) TextComposer(
                     value = draft,
                     onValue = { draft = it },
                     secret = draftSecret,
@@ -283,6 +300,7 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
                     permissionNote = permissionNote,
                     onSend = { pickSheet = true },
                     onReceive = { withPermissions(receiving = true) { QuickShare.startReceiving() } },
+                    onInternet = { internet = emptyList() },
                     onRename = { renaming = true },
                     onOpenSettings = { openAppSettings(context) },
                     tileOn = QuickShare.tileAdded,
@@ -311,6 +329,10 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
                     onDone = { QuickShare.reset() },
                 )
             }
+        }
+        // Group photos open full screen over Share, as they did on the group's own page.
+        if (com.agani.syncup.group.GroupLink.inGroup && com.agani.syncup.group.GroupLink.mode == com.agani.syncup.group.GroupMode.PHOTOS) {
+            com.agani.syncup.group.PhotosFullScreen()
         }
     }
 
@@ -384,6 +406,17 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
         )
     }
 
+    internet?.let { files -> com.agani.syncup.devices.InternetShareSheet(files) { internet = null } }
+    receiveCode?.let { c -> com.agani.syncup.devices.ReceiveCodeSheet(onDismiss = { receiveCode = null }, initial = c) }
+    sharedWhere?.let { files ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { sharedWhere = null },
+            title = { Text(if (files.size == 1) "Send this file" else "Send ${files.size} files") },
+            text = { Text("To a phone near you, or over the internet (far away, your other devices, or a code)?") },
+            confirmButton = { TextButton(onClick = { sharedWhere = null; send(files) }) { Text("A phone nearby") } },
+            dismissButton = { TextButton(onClick = { sharedWhere = null; internet = files }) { Text("Over the internet") } },
+        )
+    }
     if (confirmStop) {
         AlertDialog(
             onDismissRequest = { confirmStop = false },
@@ -407,6 +440,7 @@ private fun Home(
     permissionNote: Boolean,
     onSend: () -> Unit,
     onReceive: () -> Unit,
+    onInternet: () -> Unit,
     onRename: () -> Unit,
     onOpenSettings: () -> Unit,
     /** The SyncUp Share tile is in Quick Settings. */
@@ -420,6 +454,20 @@ private fun Home(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 ActionCard(Icons.Rounded.ArrowUpward, "Send", "Files, photos or text for a nearby phone", ToolTint.BLUE, Modifier.weight(1f), onSend)
                 ActionCard(Icons.Rounded.ArrowDownward, "Receive", "Let a nearby phone send to you", ToolTint.GREEN, Modifier.weight(1f), onReceive)
+            }
+        }
+        item(key = "internet") {
+            // Far away, to my own devices, or by a code (SyncUp Live + drops).
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 12.dp).fillMaxWidth().appCard(CardShape).clickable(onClick = onInternet).padding(16.dp),
+            ) {
+                Icon(Icons.Rounded.Public, null, tint = ToolTint.VIOLET.icon, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Over the internet", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
+                    Text("Send far away, to your other devices, or receive with a code", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                }
             }
         }
         if (permissionNote) {

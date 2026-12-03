@@ -71,8 +71,19 @@ fun ForceUpdateScreen() {
 /** Opens this app's Play Store listing; falls back to the web listing if the Play app is absent. */
 private fun openPlayStore(context: android.content.Context) {
     val pkg = context.packageName
-    val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
-    val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))
-    runCatching { context.startActivity(market) }
-        .onFailure { runCatching { context.startActivity(web) } }
+    runCatching { context.startActivity(playStoreIntent(context, pkg)) }
+        .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))) } }
 }
+
+/**
+ * An app's listing in the Google Play Store app itself (user, 3 Dec 2026): on Samsung and other brands a plain
+ * market:// link asks "Galaxy Store or Play Store?" — SyncUp is on Google Play, so it goes straight there.
+ * Without the Play Store app: the plain link (whatever store the phone has).
+ */
+fun playStoreIntent(context: android.content.Context, pkg: String): Intent {
+    val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
+    val play = Intent(market).setPackage(PLAY_STORE)
+    return if (play.resolveActivity(context.packageManager) != null) play else market
+}
+
+private const val PLAY_STORE = "com.android.vending"

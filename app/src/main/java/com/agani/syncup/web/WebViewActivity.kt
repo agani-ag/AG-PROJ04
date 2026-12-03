@@ -770,7 +770,7 @@ class WebViewActivity : ComponentActivity() {
         when {
             !fallback.isNullOrBlank() -> webView.loadUrl(fallback)
             !intent.`package`.isNullOrBlank() ->
-                openExternal(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${intent.`package`}")))
+                openExternal(com.agani.syncup.ui.playStoreIntent(this, intent.`package`.orEmpty()))
             else -> toast("No app found to open this link")
         }
     }

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
@@ -90,6 +91,7 @@ fun SettingsHome(
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
     var confirmSignOut by remember { mutableStateOf(false) }
+    var aboutOpen by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
     // Nothing scrolls under the phone's navigation bar: the page stops above it.
     Column(Modifier.fillMaxSize().background(cs.surface).navigationBarsPadding()) {
@@ -170,6 +172,17 @@ fun SettingsHome(
                     "App lock ${if (hasPin) "on" else "off"}${if (hasPin && fingerprint) " · fingerprint" else ""} · site settings",
                 ) { onPage(SettingsPage.PRIVACY) }
                 Line()
+                // About you (user, 2 Dec 2026): date of birth and gender, for Pesu (18+) and Cycle. Signed in, they're
+                // in the Account page instead (user, 3 Dec 2026).
+                val aboutDob = com.agani.syncup.about.AboutYou.dob
+                val aboutGender = com.agani.syncup.about.AboutYou.gender
+                if (user == null) GroupRow(
+                    Icons.Rounded.Cake, "About you",
+                    listOfNotNull(aboutDob?.let { "Born " + com.agani.syncup.about.dobWithAge(it) },
+                        aboutGender.takeIf { it.isNotBlank() }?.let { com.agani.syncup.about.genderText(it) })
+                        .joinToString(" · ").ifBlank { "Date of birth and gender" },
+                ) { aboutOpen = true }
+                if (user == null) Line()
                 GroupRow(Icons.Rounded.Palette, "Appearance", if (themeMode == ThemeMode.DARK || themeMode == ThemeMode.BLACK) "Dark" else "Light") {
                     onPage(SettingsPage.APPEARANCE)
                 }
@@ -189,9 +202,16 @@ fun SettingsHome(
                     Line()
                 }
                 if (user != null && chatEnabled) {
+                    // A support agent's Chat is the inbox of everyone's chats.
+                    val agent = user.chatAgent == true
                     GroupRow(
-                        Icons.AutoMirrored.Rounded.Chat, "Chat with admin",
-                        if (chatUnread > 0) "New reply from the admin" else "Ask for help or send feedback",
+                        Icons.AutoMirrored.Rounded.Chat, if (agent) "Support inbox" else "Chat with admin",
+                        when {
+                            agent && chatUnread > 0 -> "$chatUnread unread message${if (chatUnread == 1) "" else "s"}"
+                            agent -> "Everyone's chats with support"
+                            chatUnread > 0 -> "New reply from the admin"
+                            else -> "Ask for help or send feedback"
+                        },
                         badge = chatUnread.takeIf { it > 0 }?.toString(),
                     ) { onPage(SettingsPage.CHAT) }
                     Line()
@@ -212,6 +232,7 @@ fun SettingsHome(
             }
         }
     }
+    if (aboutOpen) com.agani.syncup.about.AboutYouSheet(onDismiss = { aboutOpen = false })
     if (confirmSignOut) {
         com.agani.syncup.browser.SignOutDialog(
             onDismiss = { confirmSignOut = false },

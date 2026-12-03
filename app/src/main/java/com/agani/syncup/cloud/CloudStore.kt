@@ -69,7 +69,8 @@ internal suspend fun <T> server(context: Context, call: suspend (auth: String) -
         call("Bearer $token")
     } catch (e: HttpException) {
         val msg = runCatching {
-            JSONObject(e.response()?.errorBody()?.string().orEmpty()).str("message")
+            // Cloud answers {"message"}, the native chat {"error"}.
+            JSONObject(e.response()?.errorBody()?.string().orEmpty()).let { it.str("message").ifBlank { it.str("error") } }
         }.getOrNull()?.takeIf { it.isNotBlank() }
         // The server's own messages are written for people; anything else (a crash, a gateway) isn't.
         throw CloudException(msg ?: if (e.code() >= 500) "Cloud is having trouble. Please try again in a little while." else "Something went wrong. Please try again.")

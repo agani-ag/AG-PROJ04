@@ -163,9 +163,6 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Fetch the one-time chat URL to open in the WebView. */
-    suspend fun chatSessionUrl(): Result<String> = repository.chatSessionUrl()
-
     /** Partner verification prompt: fetch the prompt / submit the user's response. */
     suspend fun fetchAction(id: String) = repository.fetchAction(id)
 
@@ -184,6 +181,13 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
         repository.updateProfile(req).onSuccess { state = state.copy(user = it) }
 
     suspend fun checkUsername(name: String) = repository.checkUsername(name)
+
+    /** A newer copy of the signed-in user from elsewhere (About you). */
+    fun applyUser(user: User) {
+        if (state.user?.id != user.id) return
+        state = state.copy(user = user)
+        repository.keepUser(user)
+    }
 
     // ---- partners page
     suspend fun partners(): Result<List<PartnerDto>> =

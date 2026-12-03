@@ -42,6 +42,13 @@ data class User(
     @SerializedName("partner_user") val partnerUser: Boolean? = null,
     // Tools → Cloudinary (set by the admin per account): "off", "own" (their own folder) or "all" (everything).
     val cloudinary: String? = null,
+    // A support agent: Chat opens the inbox of everyone's chats instead of their own thread (code 16+).
+    @SerializedName("chat_agent") val chatAgent: Boolean? = null,
+    // About the person (code 16+): asked when Pesu (18+) or Cycle first opens. "YYYY-MM-DD"; "female" / "male" / "other".
+    @SerializedName("date_of_birth") val dateOfBirth: String? = null,
+    val gender: String? = null,
+    // A TV is signed in to this account (code 16+): Tools → Remote shows.
+    @SerializedName("has_tv") val hasTv: Boolean? = null,
 ) {
     /** Tools → Cloudinary is shown. */
     val hasCloudinary: Boolean get() = cloudinary == "own" || cloudinary == "all"
@@ -101,6 +108,8 @@ data class DeviceHelloRequest(
     @SerializedName("updates_enabled") val updatesEnabled: Boolean,
     /** Seconds SyncUp has been open on this phone (Share usage time on); left out (null) when it's off. */
     @SerializedName("usage_seconds") val usageSeconds: Long? = null,
+    /** A TV (SyncUp's TV mode): the account then gets Tools → Remote on its phones. */
+    val tv: Boolean? = null,
 )
 
 /** The usage time heartbeat (see UsageTime): this phone's total so far, and whether SyncUp is open now. */
@@ -261,6 +270,12 @@ data class ConfigResponse(
     @SerializedName("chat_enabled") val chatEnabled: Boolean = true,
     // Live stations on/off for everyone, signed in or not (the admin's Radio page): the Live stations tab in Radio.
     @SerializedName("radio_enabled") val radioEnabled: Boolean = false,
+    // Pesu (anonymous chat): one switch; its rules and the child-safety standards are web pages.
+    @SerializedName("pesu_enabled") val pesuEnabled: Boolean = true,
+    @SerializedName("pesu_terms_url") val pesuTermsUrl: String = "",
+    @SerializedName("child_safety_url") val childSafetyUrl: String = "",
+    // SyncUp Live: the relay's WebSocket address ("" = none — features poll as before).
+    @SerializedName("live_url") val liveUrl: String = "",
     // "Allow sign-up" on the admin's Config page — shows "Create account" on the sign-in sheet.
     @SerializedName("signup_enabled") val signupEnabled: Boolean = false,
     val announcement: AnnouncementDto? = null,
@@ -357,9 +372,6 @@ data class ActionRespondRequest(val value: String)
 
 /** Minimal success response for endpoints that just acknowledge. */
 data class SimpleOk(val success: Boolean = false)
-
-/** Response of GET chat/session — a one-time signed URL the app opens in its WebView. */
-data class ChatSessionResponse(val url: String = "")
 
 /** Response of GET chat/unread — count of unread admin messages (drives the chat badge). */
 data class ChatUnreadResponse(val count: Int = 0)

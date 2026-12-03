@@ -955,7 +955,7 @@ private fun WalkieView() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ShareView() {
+internal fun ShareView() {
     val cs = MaterialTheme.colorScheme
     val tint = GroupMode.SHARE.tint()
     val chosen = remember { mutableStateListOf<String>() } // empty = everyone
@@ -1060,6 +1060,73 @@ private fun FileRow(f: GroupFile, modifier: Modifier) {
             GroupFileState.SAVED, GroupFileState.SENT -> Icon(Icons.Rounded.CheckCircle, if (f.state == GroupFileState.SAVED) "Saved" else "Sent", tint = cs.success, modifier = Modifier.size(22.dp))
             GroupFileState.FAILED -> Text("Failed", fontSize = 12.sp, color = cs.error)
             GroupFileState.MOVING -> Unit
+        }
+    }
+}
+
+// ============================================================================ inside SyncUp Share
+/**
+ * SyncUp Share while this phone is in a group (user, 2 Dec 2026: "SyncUp Share handles the group share — 2 in 1 page"):
+ * the group's files and its photos are here, not on a page of their own. A group does one thing at a time, so in
+ * Music / Watch / Walkie the host can move it to Files or Photos from here; everyone else sees who chooses.
+ */
+@Composable
+fun GroupInShare() {
+    val cs = MaterialTheme.colorScheme
+    val here = GroupLink.mode == GroupMode.SHARE || GroupLink.mode == GroupMode.PHOTOS
+    Column(Modifier.fillMaxSize()) {
+        if (here) {
+            // Files | Photos: what the group is sharing now; the host can switch between them.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                listOf(GroupMode.SHARE to "Files", GroupMode.PHOTOS to "Photos").forEach { (m, label) ->
+                    val on = GroupLink.mode == m
+                    androidx.compose.material3.FilterChip(
+                        selected = on, enabled = on || GroupLink.isHost,
+                        onClick = { if (!on && GroupLink.isHost) GroupLink.switchTo(m) },
+                        label = { Text(label) },
+                        leadingIcon = { Icon(m.icon(), null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+            }
+            if (!GroupLink.isHost) Text(
+                "${GroupLink.hostName} chooses Files or Photos for the group.",
+                fontSize = 12.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            Box(Modifier.weight(1f)) { if (GroupLink.mode == GroupMode.SHARE) ShareView() else PhotosView() }
+        } else {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                GroupBar(Modifier.padding(top = 4.dp))
+                Column(Modifier.padding(top = 12.dp).fillMaxWidth().appCard(CardShape).padding(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ModeTile(GroupLink.mode)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("The group is in ${GroupLink.mode.label}", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                            GroupLink.modeStatus()?.let { Text(it, fontSize = 13.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                    if (GroupLink.isHost) {
+                        Button(
+                            onClick = { GroupLink.switchTo(GroupMode.SHARE) }, colors = tintButton(GroupMode.SHARE.tint()),
+                            modifier = Modifier.padding(top = 14.dp).fillMaxWidth().height(46.dp),
+                        ) { Text("Share files with the group") }
+                        OutlinedButton(
+                            onClick = { GroupLink.switchTo(GroupMode.PHOTOS) },
+                            modifier = Modifier.padding(top = 8.dp).fillMaxWidth().height(46.dp),
+                        ) { Text("Group photos") }
+                    } else {
+                        Text(
+                            "${GroupLink.hostName} chooses what the group does. Files and photos for the group show here when they switch to them.",
+                            fontSize = 12.5.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                    TextButton(onClick = { GroupLink.requestOpen() }, modifier = Modifier.padding(top = 4.dp)) { Text("Open ${GroupLink.mode.label}") }
+                }
+                Text(
+                    "Sending to one phone works again once you leave the group.",
+                    fontSize = 12.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp, start = 4.dp),
+                )
+            }
         }
     }
 }

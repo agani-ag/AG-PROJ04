@@ -23,8 +23,8 @@ android {
         applicationId = "com.agani.syncup"
         minSdk = 24
         targetSdk = 36
-        versionCode = 15
-        versionName = "10.1"
+        versionCode = 16
+        versionName = "11"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -139,6 +139,9 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
+    // QR codes (user, 2-3 Dec 2026): ZXing draws them and reads them in SyncUp's own scanner (qr/QrScanActivity,
+    // CameraX above) — no Google scanner; R8 keeps only the QR parts.
+    implementation("com.google.zxing:core:3.5.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

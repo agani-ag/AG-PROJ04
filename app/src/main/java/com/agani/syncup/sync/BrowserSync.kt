@@ -45,6 +45,7 @@ enum class SyncType(val pref: String, val label: String) {
     HABITS("habits", "Habits"),
     SLEEP("sleep", "Sleep"),
     MOOD("mood", "Mood"),
+    CYCLE("cycle", "Cycle"),
     // Tools → Everyday → Shopping.
     SHOPPING("shopping", "Shopping lists"),
     // Tools → Channels: the channel lists the person saved.
@@ -53,7 +54,7 @@ enum class SyncType(val pref: String, val label: String) {
 
     companion object {
         /** Tools → Wellbeing: one switch in Settings → Sync turns all of these on or off together. */
-        val WELLBEING = listOf(WATER, STEPS, HABITS, SLEEP, MOOD)
+        val WELLBEING = listOf(WATER, STEPS, HABITS, SLEEP, MOOD, CYCLE)
     }
 }
 
@@ -335,6 +336,8 @@ object BrowserSync {
             )
             db.markSynced("bookmark", bookmarks)
             db.markSynced("history", history)
+            // My other devices with SyncUp open fetch it now (SyncUp Live), not at their next sync.
+            if (changes.isNotEmpty()) com.agani.syncup.live.LiveRoutes.synced("browser")
             // Uploaded — unless it changed again meanwhile (then it goes up next time).
             settings.forEach { (flag, ch) ->
                 if (prefs.getLong("ms_${ch.kind}/${ch.key}", 0L) == ch.updatedMs) prefs.edit().remove(flag).apply()

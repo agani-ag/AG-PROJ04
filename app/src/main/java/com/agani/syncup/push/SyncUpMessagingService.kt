@@ -32,6 +32,19 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             com.agani.syncup.sync.SyncPingWorker.enqueue(applicationContext, message.data["what"])
             return
         }
+        // Pesu (anonymous chat): the push carries no text — fetch the chat, then say who wrote (not while it's on screen).
+        if (message.data["type"] == "pesu") {
+            val chatId = message.data["chat"]?.toLongOrNull() ?: return
+            val notice = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                        com.agani.syncup.pesu.Pesu.onPush(applicationContext, chatId, message.data["what"].orEmpty())
+                    }
+                }
+            }.getOrNull() ?: return
+            showPesu(notice)
+            return
+        }
         val notif = message.notification
         val title = notif?.title ?: message.data["title"] ?: "SyncUp"
         val body = notif?.body ?: message.data["body"] ?: ""
@@ -39,6 +52,11 @@ class SyncUpMessagingService : FirebaseMessagingService() {
         // Android shows notification-payload images itself; this covers the foreground case.)
         val imageUrl = notif?.imageUrl?.toString() ?: message.data["image"]
         val isChat = message.data["type"] == "chat"
+        if (isChat) {
+            // An open chat looks for the new message at once; while a chat is on screen it needs no notification.
+            com.agani.syncup.chat.ChatEvents.received()
+            if (com.agani.syncup.chat.ChatEvents.showing) return
+        }
         // A partner verification prompt — tap opens the Action screen for that request.
         val actionId = if (message.data["type"] == "action") message.data["action_id"] else null
         // onMessageReceived only fires while the app is in the FOREGROUND — so open the prompt
@@ -59,6 +77,7 @@ class SyncUpMessagingService : FirebaseMessagingService() {
         val logId = message.data["log_id"]
         showNotification(
             title, body, imageUrl, message.data["link_url"], message.data["link_title"], isChat, actionId,
+            chatWith = message.data["account_id"],
             openIn = message.data["open_in"],
             openPartners = message.data["type"] == "partners",
             broadcast = !message.data["audience"].isNullOrBlank(),
@@ -78,6 +97,8 @@ class SyncUpMessagingService : FirebaseMessagingService() {
         linkTitle: String?,
         openChat: Boolean = false,
         actionId: String? = null,
+        /** Support agents: the person whose chat the push is about (opens straight into it). */
+        chatWith: String? = null,
         openIn: String? = null,
         openPartners: Boolean = false,
         broadcast: Boolean = false,
@@ -92,7 +113,10 @@ class SyncUpMessagingService : FirebaseMessagingService() {
                 // A verification prompt — tap opens the Action screen.
                 !actionId.isNullOrBlank() -> putExtra(MainActivity.EXTRA_ACTION_ID, actionId)
                 // A chat reply — tap opens the chat-with-admin screen.
-                openChat -> putExtra(MainActivity.EXTRA_OPEN_CHAT, true)
+                openChat -> {
+                    putExtra(MainActivity.EXTRA_OPEN_CHAT, true)
+                    chatWith?.toLongOrNull()?.let { putExtra(MainActivity.EXTRA_CHAT_WITH, it) }
+                }
                 // A partner added this user — tap opens the Partners page.
                 openPartners -> putExtra(MainActivity.EXTRA_OPEN_PARTNERS, true)
                 // Otherwise tap opens this URL in the in-app WebView (campaign / form / any page).
@@ -134,6 +158,14 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
         }
         val nm = getSystemService(NotificationManager::class.java)
+        // Chat with admin: one notification per chat, with how many are waiting (the app icon's badge); it goes
+        // once the chat is seen in the app (ChatNotices), even if the notification isn't tapped.
+        if (openChat) {
+            val key = chatWith?.toIntOrNull() ?: 0
+            builder.setNumber(ChatNotices.bumpChat(this, key)).setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            nm.notify(ChatNotices.CHAT_TAG, key, builder.build())
+            return
+        }
         // A push the Notifications page lists goes under its log's tag — the same one the system uses
         // when it shows the push itself — so reading it in the app takes it off the panel.
         if (!logId.isNullOrBlank() && !openChat && actionId.isNullOrBlank()) {
@@ -158,7 +190,36 @@ class SyncUpMessagingService : FirebaseMessagingService() {
         }
     }
 
+
+    /** One notification per Pesu chat (a newer message replaces it). Tap: Tools → Pesu → that chat. */
+    private fun showPesu(n: com.agani.syncup.pesu.PesuNotice) {
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            mgr.createNotificationChannel(NotificationChannel(PESU_CHANNEL_ID, "Talk messages", NotificationManager.IMPORTANCE_HIGH))
+        }
+        val open = PendingIntent.getActivity(
+            this, (0x5E50000 + (n.chatId % 0xFFFF)).toInt(),
+            Intent(this, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_OPEN_TOOL, "PESU").putExtra(MainActivity.EXTRA_TOOL_ARG, "chat:${n.chatId}")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val shown = NotificationCompat.Builder(this, PESU_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_sync)
+            .setContentTitle(n.title)
+            .setContentText(n.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setNumber(n.count)  // unread in this chat: the app icon's badge counts them
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        // One per chat; it goes once the chat is seen in the app (ChatNotices.clearTalk).
+        runCatching { mgr.notify(ChatNotices.TALK_TAG, n.chatId.toInt(), shown) }
+    }
+
     companion object {
+        const val PESU_CHANNEL_ID = "pesu"
         private const val CHANNEL_ID = "syncup_push"
 
         /** High-importance channel for verification prompts (heads-up). Also created in SyncUpApp. */

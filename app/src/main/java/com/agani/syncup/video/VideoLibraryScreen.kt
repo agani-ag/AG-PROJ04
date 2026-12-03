@@ -1,5 +1,6 @@
 package com.agani.syncup.video
 
+import com.agani.syncup.ui.remoteTextKeys
 import com.agani.syncup.ui.theme.swipeTabs
 import android.content.ActivityNotFoundException
 import android.net.Uri
@@ -439,7 +440,7 @@ fun VideoLibraryScreen(onBack: () -> Unit, startWith: WatchSource? = null, onSta
                                 inner()
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).remoteTextKeys { playLink() },
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = { playLink() }, enabled = link.isNotBlank(), contentPadding = PaddingValues(horizontal = 18.dp), modifier = Modifier.height(38.dp)) {

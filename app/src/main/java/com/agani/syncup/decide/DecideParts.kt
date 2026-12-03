@@ -2,6 +2,7 @@ package com.agani.syncup.decide
 
 import com.agani.syncup.ui.theme.swipeTabs
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -187,6 +188,7 @@ internal fun DecideMoreMenu(extra: @Composable ColumnScope.(close: () -> Unit) -
                 },
             )
             extra { open = false }
+            // Together (online or nearby) is the "…for everyone" button's own sheet — not in this menu (user, 3 Dec 2026).
         }
     }
 }
@@ -197,7 +199,8 @@ internal fun DecideGroupChip(phones: Int, modifier: Modifier = Modifier) {
     val tint = DecideGroupTint
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(tint.tile).padding(horizontal = 12.dp),
+        modifier = modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(tint.tile)
+            .clickable(onClickLabel = "Together") { TogetherOnline.sheetOpen = true }.padding(horizontal = 12.dp),
     ) {
         Icon(Icons.Rounded.Groups, null, tint = tint.icon, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(5.dp))

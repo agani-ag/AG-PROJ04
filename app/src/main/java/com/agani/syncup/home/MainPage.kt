@@ -1,5 +1,7 @@
 package com.agani.syncup.home
 
+import com.agani.syncup.ui.remoteTextKeys
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.speech.RecognizerIntent
@@ -79,6 +81,9 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SentimentSatisfied
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.LocalFlorist
+import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -171,7 +176,7 @@ import kotlinx.coroutines.withContext
 /** What the main page can open; MainActivity knows where each one lives. */
 enum class HomeTool {
     CALENDAR, FOREST, SHARE, WALKIE, MUSIC, VIDEO, RADIO, SENSORS, PARTY, WATCH_PARTY, GROUP,
-    WATER, STEPS, HABITS, SLEEP, BREAKS, MOOD, CHANNELS, DECIDE, SHOPPING, CLOUDINARY,
+    WATER, STEPS, HABITS, SLEEP, BREAKS, MOOD, CYCLE, CHANNELS, DECIDE, SHOPPING, CLOUDINARY, PESU, REMOTE,
 }
 
 /** The pages behind the account sheet (and a search result that opens one); MainActivity opens them. */
@@ -377,6 +382,13 @@ fun MainPage(
                     Icon(Icons.Rounded.Search, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(12.dp))
                     Text("Search anything", fontSize = 16.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    // Scan any QR code from here: a SyncUp code opens its tool, a web address a new tab.
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "Scan a QR code") {
+                            com.agani.syncup.qr.Qr.scanAndOpen(context)
+                        },
+                    ) { Icon(Icons.Rounded.QrCodeScanner, "Scan a QR code", tint = cs.onSurfaceVariant) }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClickLabel = "Voice search") { voiceSearch() },
@@ -1053,6 +1065,8 @@ private class ToolDef(
     val running: Boolean = false,
     val status: String? = null,
     val greyed: Boolean = false,
+    /** Unread for it (Talk): a red count on its tile. */
+    val badge: Int = 0,
 ) {
     fun matches(q: String): Boolean {
         val s = q.lowercase()
@@ -1083,16 +1097,28 @@ private fun mainTools(radioAvailable: Boolean, cloudinary: Boolean = false): Lis
         ToolDef(HomeTool.VIDEO, Icons.Rounded.SmartDisplay, "Videos", "Video player", ToolTint.ROSE, "Media", "Videos & Watch Party", "video movies watch party player",
             running = watch != null, status = watch),
         ToolDef(HomeTool.CHANNELS, Icons.Rounded.LiveTv, "Channels", "Channels", ToolTint.GREEN, "Media", "TV channels from an M3U link", "tv iptv m3u live"),
+    ) + listOfNotNull(
+        // Tools → Remote (user, 2 Dec 2026): my TV and phones together over SyncUp Live — only once a TV is signed in
+        // to the account (never on the TV itself).
+        if (com.agani.syncup.about.AboutYou.signedIn && com.agani.syncup.devices.MyDevices.accountHasTv &&
+            !com.agani.syncup.home.TvMode.isTv(LocalContext.current)) ToolDef(HomeTool.REMOTE, Icons.Rounded.SettingsRemote, "Remote", "Remote", ToolTint.INDIGO, "Media",
+            "Control your TV, send to your devices", "tv remote control devices send cast continue other phone",
+            status = com.agani.syncup.devices.MyDevices.online.size.takeIf { it > 0 }?.let { "$it device${if (it == 1) "" else "s"} open" }) else null,
+    ) + listOf(
         ToolDef(HomeTool.RADIO, Icons.Rounded.Radio, "Radio", "Radio", ToolTint.ORANGE, "Media",
             if (radioAvailable) "Parties nearby & live stations" else "Parties nearby", "party stations live fm",
             running = radioOn, status = com.agani.syncup.party.partyStatus()),
-        ToolDef(HomeTool.SHARE, Icons.Rounded.SwapHoriz, "Share", "SyncUp Share", ToolTint.BLUE, "Nearby", "Send files & text to a nearby phone", "send files transfer text nearby",
-            running = QuickShare.busy),
+        ToolDef(HomeTool.SHARE, Icons.Rounded.SwapHoriz, "Share", "SyncUp Share", ToolTint.BLUE, "Nearby", "Send files & text to a nearby phone or your group", "send files transfer text nearby group photos",
+            // No Group tile any more (user, 2 Dec 2026): a group's files and photos are in Share.
+            running = QuickShare.busy || (g.active && (g.mode == com.agani.syncup.group.GroupMode.SHARE || g.mode == com.agani.syncup.group.GroupMode.PHOTOS))),
         ToolDef(HomeTool.WALKIE, Icons.Rounded.RecordVoiceOver, "Walkie", "Walkie Talkie", ToolTint.GREEN, "Nearby", "Talk to friends nearby", "talk voice push",
             running = Walkie.active, status = com.agani.syncup.walkie.walkieStatus()),
-        ToolDef(HomeTool.GROUP, Icons.Rounded.Groups, "Group", "Group", ToolTint.INDIGO, "Nearby", "Up to 8 phones: music, watch, talk, share, photos", "together friends family photos",
-            running = g.active, status = if (g.active) "In a group · ${g.mode.label}" else null),
     ) + listOfNotNull(
+        // Tools → Pesu (user, 2 Dec 2026: SyncHub's anonymous chat, native) — hidden while the admin has it off, and
+        // for anyone under 18 (from About you; no date of birth yet = shown, so Pesu can ask for it).
+        if (com.agani.syncup.pesu.Pesu.enabled && (com.agani.syncup.about.AboutYou.age ?: 18) >= 18) ToolDef(HomeTool.PESU, Icons.Rounded.Forum, "Talk", "Talk", ToolTint.INDIGO, "Nearby",
+            "Chat by Talk ID — no number needed", "anonymous chat message talk pesu id stranger",
+            status = com.agani.syncup.pesu.Pesu.unread.takeIf { it > 0 }?.let { "$it new" }, badge = com.agani.syncup.pesu.Pesu.unread) else null,
         // Tools → Cloud (Cloudinary): only when the admin switched it on for this account.
         if (cloudinary) ToolDef(HomeTool.CLOUDINARY, Icons.Rounded.Cloud, "Cloud", "Cloud", ToolTint.SKY, "Nearby",
             "Your photos, videos & files in the cloud", "cloudinary files photos upload storage drive") else null,
@@ -1123,6 +1149,8 @@ private fun mainTools(radioAvailable: Boolean, cloudinary: Boolean = false): Lis
         ToolDef(HomeTool.BREAKS, Icons.Rounded.Visibility, "Breaks", "Breaks", ToolTint.GREEN, "Wellbeing", "Eye & stretch breaks", "eyes stretch rest"),
         ToolDef(HomeTool.MOOD, Icons.Rounded.SentimentSatisfied, "Mood", "Mood", ToolTint.LIME, "Wellbeing", "How are you today?", "feeling check in",
             status = Mood.lastToday()?.let { "Today: ${listOf("Bad", "Low", "Okay", "Good", "Great")[it - 1]}" }),
+        // Tools → Cycle (user, 2 Dec 2026: SyncHub's period diary, native). No status on the tile: it's private.
+        ToolDef(HomeTool.CYCLE, Icons.Rounded.LocalFlorist, "Cycle", "Cycle", ToolTint.ROSE, "Wellbeing", "Period diary & predictions", "period tracker menstrual cycle diary"),
     )
 }
 
@@ -1159,7 +1187,18 @@ private fun ToolGrid(tools: List<ToolDef>, onTool: (HomeTool) -> Unit, open: Boo
                             ) {
                                 Box {
                                     Tile(t.icon, t.tint, size = 62.dp, iconSize = 30.dp)
-                                    if (t.running) {
+                                    if (t.badge > 0) {
+                                        // Unread (Talk): the count on a ring of the page colour, like the bell's.
+                                        val pill = RoundedCornerShape(50)
+                                        Box(
+                                            Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-5).dp).clip(pill).background(cs.surface).padding(2.dp)
+                                                .heightIn(min = 20.dp).widthIn(min = 20.dp).clip(pill).background(cs.error).padding(horizontal = 5.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(if (t.badge > 99) "99+" else "${t.badge}", style = BadgeTextStyle, fontSize = 11.5.sp, lineHeight = 12.sp,
+                                                fontWeight = FontWeight.Bold, color = cs.onError)
+                                        }
+                                    } else if (t.running) {
                                         Box(
                                             Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(15.dp).clip(CircleShape)
                                                 .background(cs.surface).padding(2.5.dp).clip(CircleShape).background(ToolTint.GREEN.icon),
@@ -1412,6 +1451,22 @@ private fun SearchScreen(
     val webUrl = UrlInput.toUrl(q)
     val isSearch = webUrl.startsWith(BrowserSettings.searchEngine.searchUrl)
 
+    // A SyncUp code ("SYNC-…", user 3 Dec 2026): find what it is — a Talk ID (8 letters), a Share file, or a
+    // Decide room someone is in (6) — and go there with a tap or Enter.
+    val searchContext = LocalContext.current
+    val syncCode = com.agani.syncup.qr.Qr.syncCodeIn(q)
+    var codeHit by remember(syncCode) { mutableStateOf<CodeHit?>(null) }
+    LaunchedEffect(syncCode) {
+        val c = syncCode ?: return@LaunchedEffect
+        delay(250)
+        codeHit = findCode(searchContext, c)
+    }
+    fun openCode(hit: CodeHit) {
+        val kind = hit.kind ?: return
+        onClose()
+        com.agani.syncup.qr.Qr.open("syncup://$kind/${hit.code}")
+    }
+
     Column(
         Modifier.fillMaxSize().background(cs.surface)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding(),
@@ -1434,8 +1489,15 @@ private fun SearchScreen(
                     textStyle = TextStyle(fontSize = 16.sp, color = cs.onSurface),
                     cursorBrush = SolidColor(cs.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { if (webUrl.isNotBlank()) onOpenUrl(webUrl) }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    keyboardActions = KeyboardActions(onGo = {
+                        val hit = codeHit
+                        if (syncCode != null && hit?.kind != null) openCode(hit) else if (webUrl.isNotBlank()) onOpenUrl(webUrl)
+                    }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                        .remoteTextKeys {
+                            val hit = codeHit
+                            if (syncCode != null && hit?.kind != null) openCode(hit) else if (webUrl.isNotBlank()) onOpenUrl(webUrl)
+                        },
                 )
             }
             Box(
@@ -1446,6 +1508,19 @@ private fun SearchScreen(
             ) { Icon(if (state.query.isEmpty()) Icons.Rounded.Mic else Icons.Rounded.Close, null, tint = cs.onSurfaceVariant) }
         }
         LazyColumn(state = results, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), modifier = Modifier.weight(1f)) {
+            if (syncCode != null) item(key = "sync-code") {
+                Label("SyncUp code")
+                Card {
+                    val hit = codeHit
+                    when {
+                        hit == null -> CardRow("Looking up ${com.agani.syncup.qr.Qr.syncShown(syncCode)}…", null, onClick = {}, chevron = false) {
+                            Tile(Icons.Rounded.QrCodeScanner, ToolTint.INDIGO)
+                        }
+                        hit.kind == null -> CardRow(hit.title, hit.sub, onClick = {}, chevron = false) { Tile(Icons.Rounded.QrCodeScanner, ToolTint.INDIGO) }
+                        else -> CardRow(hit.title, hit.sub, onClick = { openCode(hit) }) { Tile(Icons.Rounded.QrCodeScanner, ToolTint.INDIGO) }
+                    }
+                }
+            }
             if (toolHits.isNotEmpty()) {
                 item(key = "tools") {
                     Label("Tools")
@@ -1529,6 +1604,21 @@ private fun SearchScreen(
             }
         }
     }
+}
+
+/** What a SYNC code turned out to be: [kind] is a QR link kind (Qr.PESU / DROP / DECIDE), or null — not found. */
+private class CodeHit(val code: String, val kind: String?, val title: String, val sub: String?)
+
+/** Look a SYNC code up: 8 letters is a Talk ID; 6 is a Share file (asked of the server) or a Decide room (someone in it). */
+private suspend fun findCode(context: android.content.Context, code: String): CodeHit {
+    val shown = com.agani.syncup.qr.Qr.syncShown(code)
+    if (code.length == 8) return CodeHit(code, com.agani.syncup.qr.Qr.PESU, "Message $shown on Talk", "Talk")
+    com.agani.syncup.devices.Drops.fetch(context, code).getOrNull()?.let { d ->
+        return CodeHit(code, com.agani.syncup.qr.Qr.DROP, "Get ${d.name}", "A file shared with SyncUp · $shown")
+    }
+    val inRoom = com.agani.syncup.live.Live.who("room:decide-$code")?.isNotEmpty() == true
+    if (inRoom) return CodeHit(code, com.agani.syncup.qr.Qr.DECIDE, "Join the Decide room $shown", "Decide together")
+    return CodeHit(code, null, "Nothing found for $shown", "Check the code — a shared file lasts a day, a room while someone's in it.")
 }
 
 @Composable

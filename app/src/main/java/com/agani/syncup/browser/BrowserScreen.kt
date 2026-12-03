@@ -167,6 +167,8 @@ fun BrowserScreen(
         }
     }
     var showSiteInfo by remember { mutableStateOf(false) }
+    // ⋮ → Send to my other device: this page's link and title, while the device list shows.
+    var sendPage by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showSections by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showWorkInfo by remember { mutableStateOf(false) }
@@ -711,6 +713,8 @@ fun BrowserScreen(
                                 tabs.reload(tab)
                             }
                             MenuAction.OPEN_IN_CHROME -> openInBrowserApp(context, tab.url)
+                            MenuAction.SEND_TO_DEVICE -> sendPage = tab.url to tab.title
+                            MenuAction.SCAN_QR -> com.agani.syncup.qr.Qr.scanAndOpen(context)
                             MenuAction.HOME -> actions.onHome()
                             MenuAction.WORK -> switchSection(Section.WORK)
                             MenuAction.WORK_INFO -> showWorkInfo = true
@@ -725,7 +729,14 @@ fun BrowserScreen(
             }
         }
 
-        if (showSiteInfo && tab != null) {
+        sendPage?.let { (url, title) ->
+        com.agani.syncup.devices.DevicePickerSheet("Send this page to…", onPick = { d ->
+            val ok = com.agani.syncup.devices.MyDevices.openPage(d, url, title)
+            android.widget.Toast.makeText(context, if (ok) "Sent to ${d.name}" else "Not connected — check the internet.", android.widget.Toast.LENGTH_SHORT).show()
+            sendPage = null
+        }, onDismiss = { sendPage = null })
+    }
+    if (showSiteInfo && tab != null) {
             ModalBottomSheet(onDismissRequest = { showSiteInfo = false }, containerColor = cs.sheet) {
                 SiteInfoSheet(
                     tab = tab,

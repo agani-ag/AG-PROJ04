@@ -101,6 +101,8 @@ internal fun DecideScreen(onBack: () -> Unit, onOpenGroup: () -> Unit) {
         val target = when (play.tool) {
             Together.TOOL_COIN -> DecideTool.COIN
             Together.TOOL_WHEEL -> DecideTool.WHEEL
+            Together.TOOL_NUMBER -> DecideTool.NUMBER
+            Together.TOOL_YESNO -> DecideTool.YES_NO
             else -> null
         }
         if (target != null) open = target.name
@@ -109,11 +111,14 @@ internal fun DecideScreen(onBack: () -> Unit, onOpenGroup: () -> Unit) {
     androidx.compose.runtime.CompositionLocalProvider(
         LocalDecideSwitch provides DecideSwitch(tool.ordinal) { i -> open = DecideTool.entries[i].name },
     ) {
+        // "…for everyone" while not together yet: choose online (a code) or phones nearby.
+        val together = { TogetherOnline.sheetOpen = true }
         when (tool) {
-            DecideTool.COIN -> CoinScreen(onBack = onBack, onOpenGroup = onOpenGroup)
-            DecideTool.WHEEL -> WheelScreen(onBack = onBack, onOpenGroup = onOpenGroup)
-            DecideTool.NUMBER -> RandomNumberScreen(onBack = onBack)
-            DecideTool.YES_NO -> YesNoScreen(onBack = onBack)
+            DecideTool.COIN -> CoinScreen(onBack = onBack, onOpenGroup = together)
+            DecideTool.WHEEL -> WheelScreen(onBack = onBack, onOpenGroup = together)
+            DecideTool.NUMBER -> RandomNumberScreen(onBack = onBack, onOpenGroup = together)
+            DecideTool.YES_NO -> YesNoScreen(onBack = onBack, onOpenGroup = together)
         }
     }
+    if (TogetherOnline.sheetOpen) TogetherSheet(onNearby = onOpenGroup)
 }

@@ -1,5 +1,9 @@
 package com.agani.syncup.ui
 
+import androidx.compose.material.icons.rounded.Face5
+import androidx.compose.material.icons.rounded.Face3
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Cake
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -212,6 +216,8 @@ fun ProfileScreen(
     var showClearData by remember { mutableStateOf(false) }
     var editIdentifier by remember { mutableStateOf<String?>(null) } // "email" | "phone"
     var showUsername by remember { mutableStateOf(false) }
+    // Date of birth and gender (About you) — signed in, they're part of the account (user, 3 Dec 2026).
+    var showAbout by remember { mutableStateOf(false) }
     var showDeleteSynced by remember { mutableStateOf(false) }
     var updatesOn by remember { mutableStateOf(DeviceRegistrar.updatesEnabled(context)) }
     // The one group this page shows, everything in it at once (no folding — user, 14 Nov 2026).
@@ -306,6 +312,24 @@ fun ProfileScreen(
                             title = "Username",
                             subtitle = user.username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Set a username · sign in with it",
                             onClick = { showUsername = true },
+                        )
+                        SettingRow(
+                            icon = Icons.Rounded.Cake,
+                            title = "Date of birth",
+                            subtitle = com.agani.syncup.about.AboutYou.dob?.let { com.agani.syncup.about.dobWithAge(it) } ?: "Add it · Talk is for 18 or over",
+                            onClick = { showAbout = true },
+                        )
+                        SettingRow(
+                            // The face follows the gender (user, 3 Dec 2026): female a girl's face (long hair), male the plain
+                            // face, other / not given Face5.
+                            icon = when (com.agani.syncup.about.AboutYou.gender) {
+                                com.agani.syncup.about.AboutYou.FEMALE -> Icons.Rounded.Face3
+                                com.agani.syncup.about.AboutYou.MALE -> Icons.Rounded.Face
+                                else -> Icons.Rounded.Face5
+                            },
+                            title = "Gender",
+                            subtitle = com.agani.syncup.about.AboutYou.gender.takeIf { it.isNotBlank() }?.let { com.agani.syncup.about.genderText(it) } ?: "Add it · used by Cycle",
+                            onClick = { showAbout = true },
                         )
                         SettingRow(icon = Icons.Rounded.Lock, title = "Change password", onClick = { showChangePassword = true })
                         SettingRow(
@@ -800,6 +824,7 @@ fun ProfileScreen(
             },
         )
     }
+    if (showAbout) com.agani.syncup.about.AboutYouSheet(onDismiss = { showAbout = false })
     if (showUsername) {
         UsernameDialog(
             current = user?.username.orEmpty(),

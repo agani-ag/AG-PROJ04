@@ -88,6 +88,7 @@ object DeviceRegistrar {
                         notificationsAllowed = NotificationManagerCompat.from(app).areNotificationsEnabled(),
                         updatesEnabled = updatesEnabled(app),
                         usageSeconds = com.agani.syncup.usage.UsageTime.forCheckIn(app),
+                        tv = com.agani.syncup.home.TvMode.isTv(app),
                     ),
                 )
                 resp.deviceSecret?.takeIf { it.isNotBlank() }?.let { prefs.edit().putString(KEY_SECRET, it).apply() }

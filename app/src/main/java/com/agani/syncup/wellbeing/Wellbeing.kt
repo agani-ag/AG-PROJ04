@@ -32,6 +32,7 @@ object Wellbeing {
     const val CH_SOUNDS = "wellbeing_sounds"
     const val CH_HABITS = "wellbeing_habits"
     const val CH_MOOD = "wellbeing_mood"
+    const val CH_CYCLE = "wellbeing_cycle"
 
     // Alarms (request codes) and notifications (ids) — one each per tool.
     internal const val REQ_WATER = 0x6E0001
@@ -41,6 +42,7 @@ object Wellbeing {
     internal const val REQ_MOOD = 0x6E0005
     internal const val REQ_BEDTIME = 0x6E0006
     internal const val REQ_MORNING = 0x6E0007
+    internal const val REQ_CYCLE = 0x6E0008
     internal const val ID_WATER = 0x6E1001
     internal const val ID_STEPS = 0x6E1002
     internal const val ID_BREAK = 0x6E1003
@@ -48,6 +50,7 @@ object Wellbeing {
     internal const val ID_MOOD = 0x6E1005
     internal const val ID_SLEEP = 0x6E1006
     internal const val ID_SOUNDS = 0x6E1007
+    internal const val ID_CYCLE = 0x6E1008
 
     private var started = false
 
@@ -59,6 +62,7 @@ object Wellbeing {
         Habits.init(ctx)
         Sleep.init(ctx)
         Mood.init(ctx)
+        Cycle.init(ctx)
         Breaks.init(ctx)
         if (started) return
         started = true
@@ -72,6 +76,7 @@ object Wellbeing {
         Habits.schedule(ctx)
         Sleep.schedule(ctx)
         Mood.schedule(ctx)
+        Cycle.schedule(ctx)
         Breaks.schedule(ctx)
     }
 
@@ -97,6 +102,7 @@ object Wellbeing {
         ch(CH_SOUNDS, "Sleep sounds", "Shown while sleep sounds play", NotificationManager.IMPORTANCE_LOW)
         ch(CH_HABITS, "Habits", "Your habit reminders")
         ch(CH_MOOD, "Mood", "The mood check-in")
+        ch(CH_CYCLE, "Cycle", "Your period diary's daily note")
     }
 
     internal fun canNotify(ctx: Context): Boolean =
@@ -192,6 +198,7 @@ object Wellbeing {
     internal const val A_HABIT_DONE = "com.agani.syncup.wellbeing.HABIT_DONE"
     internal const val A_HABIT_LATER = "com.agani.syncup.wellbeing.HABIT_LATER"
     internal const val A_MOOD_REMIND = "com.agani.syncup.wellbeing.MOOD_REMIND"
+    internal const val A_CYCLE_REMIND = "com.agani.syncup.wellbeing.CYCLE_REMIND"
     internal const val A_BEDTIME = "com.agani.syncup.wellbeing.BEDTIME"
     internal const val A_MORNING = "com.agani.syncup.wellbeing.MORNING"
     internal const val A_SOUNDS = "com.agani.syncup.wellbeing.SOUNDS"
@@ -226,6 +233,7 @@ class WellbeingReceiver : BroadcastReceiver() {
             Wellbeing.A_HABIT_DONE -> arg?.let { Habits.doneFromNotification(ctx, it) }
             Wellbeing.A_HABIT_LATER -> arg?.let { Habits.later(ctx, it) }
             Wellbeing.A_MOOD_REMIND -> Mood.remind(ctx)
+            Wellbeing.A_CYCLE_REMIND -> Cycle.remind(ctx)
             Wellbeing.A_BEDTIME -> Sleep.bedtime(ctx)
             Wellbeing.A_MORNING -> Sleep.morning(ctx)
             Wellbeing.A_SOUNDS -> Sleep.playFromNotification(ctx)

@@ -162,6 +162,7 @@ abstract class ItemSync(private val name: String, val type: SyncType, val kinds:
                 BrowserSyncRequest(deviceId, prefs.getString("cursor", "").orEmpty(), changes, tabs = null, kinds = kinds),
             )
             uploaded(changes)
+            if (changes.isNotEmpty()) syncedWhat(type)?.let { com.agani.syncup.live.LiveRoutes.synced(it) }
             applyRemote(resp.changes.orEmpty().filter { it.kind in kinds })
             prefs.edit().putString("cursor", resp.cursor.orEmpty()).apply()
             lastSyncMs = System.currentTimeMillis()
@@ -201,7 +202,7 @@ class SyncPingWorker(context: Context, params: WorkerParameters) : CoroutineWork
         // "wellbeing": Water, Habits, Sleep or Mood changed on another phone — reminders follow.
         if (inputData.getString(KEY_WHAT) == "wellbeing") {
             com.agani.syncup.wellbeing.Wellbeing.init(ctx)
-            val syncs = listOf(SyncType.WATER, SyncType.HABITS, SyncType.SLEEP, SyncType.MOOD, SyncType.STEPS).mapNotNull { ItemSync.forType(it) }
+            val syncs = listOf(SyncType.WATER, SyncType.HABITS, SyncType.SLEEP, SyncType.MOOD, SyncType.STEPS, SyncType.CYCLE).mapNotNull { ItemSync.forType(it) }
             val ok = syncs.map { !it.active || it.syncBlocking() }.all { it }
             com.agani.syncup.wellbeing.Wellbeing.rescheduleAll(ctx)
             return if (ok) Result.success() else Result.retry()
@@ -233,4 +234,12 @@ class SyncPingWorker(context: Context, params: WorkerParameters) : CoroutineWork
             )
         }
     }
+}
+
+/** What my other devices fetch when [type] changed here (SyncPingWorker's "what"); null = nothing to say. */
+internal fun syncedWhat(type: SyncType): String? = when (type) {
+    SyncType.CALENDAR -> "calendar"
+    SyncType.SHOPPING -> "shopping"
+    in SyncType.WELLBEING -> "wellbeing"
+    else -> null
 }

@@ -171,6 +171,16 @@ class OpenLinkActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val url = intent?.dataString?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+        // A SyncUp QR scanned with the phone's camera (its /go/ page): straight to the room, file or chat.
+        val qr = url?.takeIf { com.agani.syncup.qr.Qr.isOurs(it) }?.let { com.agani.syncup.qr.Qr.parse(it) }
+        if (qr != null) {
+            startActivity(
+                Intent(this, MainActivity::class.java).setData(android.net.Uri.parse("syncup://${qr.first}/${qr.second}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            )
+            finish()
+            return
+        }
         if (url != null) {
             startActivity(
                 Intent(this, MainActivity::class.java)

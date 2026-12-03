@@ -1,0 +1,95 @@
+package com.agani.syncup.pesu
+
+import com.google.gson.annotations.SerializedName
+
+/** This phone's Pesu ID. [code] is the 8 characters, [shown] the same as ABCD-EFGH. [account]: tied to the sign-in. */
+data class PesuMeDto(
+    val code: String = "",
+    val shown: String = "",
+    val name: String = "",
+    @SerializedName("requests_first") val requestsFirst: Boolean = false,
+    val findable: Boolean = true,
+    val account: Boolean = false,
+    val banned: Boolean = false,
+    /** False: the ID made with the account (3 Dec 2026) — the rules aren't agreed yet (Welcome shows it, ready). */
+    val agreed: Boolean = true,
+    /** Switched on: 18+ by the account's date of birth (an account's ID is off until then). */
+    val active: Boolean = true,
+)
+
+/** Someone else. [gone]: suspended, can't get messages. */
+data class PesuPersonDto(
+    val code: String = "",
+    val shown: String = "",
+    val name: String = "",
+    val gone: Boolean = false,
+    /** When they last used Talk (to the minute): "Last seen …" while they aren't online. */
+    @SerializedName("last_seen_ms") val lastSeenMs: Long = 0,
+) {
+    /** "SYNC-XS7Q-YZSC": how a Talk ID is shown (type it in SyncUp's search to message them). */
+    val syncId: String get() = com.agani.syncup.qr.Qr.syncShown(shown.ifBlank { code })
+    val label: String get() = name.ifBlank { syncId }
+}
+
+/** A photo, video or voice note (Cloudinary). */
+data class PesuMediaDto(
+    val kind: String = "image",
+    val url: String = "",
+    val width: Int? = null,
+    val height: Int? = null,
+    val seconds: Double? = null,
+    /** A file: its name and size. */
+    val name: String? = null,
+    val bytes: Long? = null,
+)
+
+data class PesuMessageDto(
+    val id: Long = 0,
+    val mine: Boolean = false,
+    val text: String = "",
+    val media: PesuMediaDto? = null,
+    @SerializedName("at_ms") val atMs: Long = 0,
+    /** Its words were changed after sending. */
+    val edited: Boolean = false,
+)
+
+/**
+ * A chat. [state]: "open", "request" (waiting for them to accept — or for me, in Requests), "declined".
+ * [iAsked]: I started it. [peerRead]: the newest of my messages they've seen (✓✓).
+ */
+data class PesuChatDto(
+    val id: Long = 0,
+    val state: String = "open",
+    @SerializedName("i_asked") val iAsked: Boolean = false,
+    val via: String = "id",
+    val peer: PesuPersonDto = PesuPersonDto(),
+    val blocked: Boolean = false,
+    val last: PesuMessageDto? = null,
+    val unread: Int = 0,
+    @SerializedName("at_ms") val atMs: Long = 0,
+    @SerializedName("peer_read") val peerRead: Long = 0,
+)
+
+data class PesuMeResponse(val me: PesuMeDto? = null, @SerializedName("can_find") val canFind: Boolean = false)
+
+/** POST pesu/start: the ID, and (signed out) its secret key — shown once, kept on the phone. */
+data class PesuStartResponse(val me: PesuMeDto? = null, val key: String? = null)
+
+data class PesuChatsResponse(
+    val chats: List<PesuChatDto> = emptyList(),
+    val requests: List<PesuChatDto> = emptyList(),
+    val me: PesuMeDto? = null,
+    @SerializedName("can_find") val canFind: Boolean = false,
+)
+
+data class PesuChatResponse(val chat: PesuChatDto? = null)
+
+data class PesuThreadResponse(
+    val chat: PesuChatDto? = null,
+    val messages: List<PesuMessageDto> = emptyList(),
+    @SerializedName("has_more") val hasMore: Boolean = false,
+)
+
+data class PesuSentResponse(val message: PesuMessageDto? = null, val chat: PesuChatDto? = null)
+
+data class PesuBlockedResponse(val blocked: List<PesuPersonDto> = emptyList())

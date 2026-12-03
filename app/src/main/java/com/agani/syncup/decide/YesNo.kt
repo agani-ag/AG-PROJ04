@@ -1,5 +1,7 @@
 package com.agani.syncup.decide
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.rounded.Groups
 import android.content.Context
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -72,7 +74,7 @@ private data class Asked(val question: String, val answer: Answer)
 
 /** Decide → Yes / No. */
 @Composable
-internal fun YesNoScreen(onBack: () -> Unit) {
+internal fun YesNoScreen(onBack: () -> Unit, onOpenGroup: () -> Unit = {}) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val prefs = remember { context.getSharedPreferences(DECIDE_PREFS, Context.MODE_PRIVATE) }
@@ -88,18 +90,20 @@ internal fun YesNoScreen(onBack: () -> Unit) {
     var answered by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }
     val pop = remember { Animatable(1f) }
+    // Asked for everyone by someone else (Together): their name over the answer.
+    var sharedBy by remember { mutableStateOf<String?>(null) }
+    val seenPlays = remember { HashSet<Long>() }
 
     fun save(list: List<Asked>) {
         history = list
         prefs.edit().putString(K_HISTORY, writeHistory(list)).apply()
     }
 
-    fun ask() {
-        if (asking) return
-        focus.clearFocus()
-        val result = Answer.entries.random()
-        val q = question.trim()
+    // The shuffle, then [result] pops in; a shared answer waits for its moment ([startAtNs]) first.
+    fun reveal(result: Answer, q: String, startAtNs: Long = 0L) {
         scope.launch {
+            val wait = (startAtNs - System.nanoTime()) / 1_000_000L
+            if (wait > 0) delay(wait)
             asking = true
             // The last answer leaves the circle: it joins the earlier ones while this one shuffles.
             answered = false
@@ -125,7 +129,34 @@ internal fun YesNoScreen(onBack: () -> Unit) {
         }
     }
 
+    fun ask() {
+        if (asking) return
+        focus.clearFocus()
+        sharedBy = null
+        reveal(Answer.entries.random(), question.trim())
+    }
+
+    // For everyone (Together): the same answer on every phone at once, with the question.
+    fun askForEveryone() {
+        if (asking) return
+        focus.clearFocus()
+        val payload = JSONObject().put("q", question.trim()).put("a", Answer.entries.random().name).toString()
+        if (!Together.available || !Together.play(Together.TOOL_YESNO, payload, kotlin.random.Random.nextLong())) onOpenGroup()
+    }
+
+    val latest = Together.latest
+    LaunchedEffect(latest?.id) {
+        val play = latest ?: return@LaunchedEffect
+        if (play.tool != Together.TOOL_YESNO || !seenPlays.add(play.id)) return@LaunchedEffect
+        if (System.nanoTime() - play.startAtNs > 5_000_000_000L) return@LaunchedEffect
+        val o = runCatching { JSONObject(play.payload) }.getOrNull() ?: return@LaunchedEffect
+        val answer = Answer.entries.firstOrNull { it.name == o.optString("a") } ?: return@LaunchedEffect
+        sharedBy = if (play.mine) null else play.by
+        reveal(answer, o.optString("q"), play.startAtNs)
+    }
+
     DecidePage("Yes / No", onBack, actions = {
+        if (Together.available) DecideGroupChip(Together.phones, Modifier.padding(end = 2.dp))
         DecideMoreMenu { close ->
             if (history.isNotEmpty()) {
                 DropdownMenuItem(
@@ -167,8 +198,13 @@ internal fun YesNoScreen(onBack: () -> Unit) {
             "Yes, No or Maybe — at random", fontSize = 13.sp, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         )
-        Box(Modifier.padding(top = 16.dp)) {
+        sharedBy?.let { by ->
+            Text("$by asked everyone", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = DecideGroupTint.icon,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        }
+        Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             DecideButton("Ask", DecideTint.YES_NO, onClick = ::ask)
+            DecideButton("Ask everyone", DecideTint.YES_NO, onClick = ::askForEveryone, soft = true, icon = Icons.Rounded.Groups)
         }
 
         // Earlier answers: everything but the one in the circle.

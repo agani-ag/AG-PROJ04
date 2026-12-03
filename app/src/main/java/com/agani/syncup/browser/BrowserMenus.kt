@@ -1,5 +1,6 @@
 package com.agani.syncup.browser
 
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.Handshake
@@ -187,7 +189,7 @@ private fun SectionChoice(section: Section, subtitle: String, count: Int, select
 // ============================================================================ page menu
 internal enum class MenuAction {
     NEW_TAB, NEW_INCOGNITO, RELOAD, BOOKMARK, SHARE, FIND, DESKTOP, OPEN_IN_CHROME, ADS,
-    WORK, WORK_INFO, SITE_INFO, BOOKMARKS, HISTORY, DOWNLOADS, HOME, SETTINGS,
+    WORK, WORK_INFO, SITE_INFO, BOOKMARKS, HISTORY, DOWNLOADS, HOME, SETTINGS, SEND_TO_DEVICE, SCAN_QR,
 }
 
 /**
@@ -244,6 +246,7 @@ internal fun MenuSheet(tab: BrowserTab, db: BrowserDb, account: BrowserAccount, 
         SheetDivider()
         MenuRow(Icons.Rounded.Bookmarks, "Bookmarks") { onAction(MenuAction.BOOKMARKS) }
         MenuRow(Icons.Rounded.History, "History") { onAction(MenuAction.HISTORY) }
+        MenuRow(Icons.Rounded.QrCodeScanner, "Scan QR code") { onAction(MenuAction.SCAN_QR) }
         val running = com.agani.syncup.downloads.Downloads.tasks.count { it.state == com.agani.syncup.downloads.DlState.RUNNING }
         MenuRow(Icons.Rounded.Download, "Downloads", trailing = if (running > 0) "$running running" else null) { onAction(MenuAction.DOWNLOADS) }
         MenuRow(Icons.Rounded.Settings, "Settings") { onAction(MenuAction.SETTINGS) }
@@ -264,6 +267,10 @@ internal fun MenuSheet(tab: BrowserTab, db: BrowserDb, account: BrowserAccount, 
         if (normalPage) {
             MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, if (chromeInstalled) "Open in Chrome" else "Open in browser app") {
                 onAction(MenuAction.OPEN_IN_CHROME)
+            }
+            // Continue there (SyncUp Live): this page on my TV or other phone, signed in to the same account.
+            if (com.agani.syncup.devices.MyDevices.available) MenuRow(Icons.Rounded.Devices, "Send to my other device") {
+                onAction(MenuAction.SEND_TO_DEVICE)
             }
         }
     }

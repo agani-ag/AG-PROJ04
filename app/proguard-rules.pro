@@ -36,3 +36,13 @@
 # Compile-only annotations not present at runtime — safe to ignore.
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+
+# Chat with admin (code 16): Gson DTOs in the chat package (field names must survive R8).
+-keep class com.agani.syncup.chat.** { *; }
+# Pesu (anonymous chat): Gson reads its server answers into these classes.
+-keep class com.agani.syncup.pesu.** { *; }
+# Share over the internet (drops) and SyncUp Live's ticket: Gson DTOs whose field names must survive R8 —
+# without these, Share codes and the whole live engine (chats, remote, Decide together) break in release only.
+-keep class com.agani.syncup.devices.DropDto { *; }
+-keep class com.agani.syncup.devices.Drop*Dto { *; }
+-keep class com.agani.syncup.live.LiveTicketDto { *; }

@@ -1,5 +1,8 @@
 package com.agani.syncup.decide
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.rounded.Groups
+import org.json.JSONObject
 import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -74,7 +77,7 @@ private const val CHIPS_SHOWN = 60
 /** Decide → Random number. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RandomNumberScreen(onBack: () -> Unit) {
+internal fun RandomNumberScreen(onBack: () -> Unit, onOpenGroup: () -> Unit = {}) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val sky = DecideTint.NUMBER
@@ -92,6 +95,9 @@ internal fun RandomNumberScreen(onBack: () -> Unit) {
     var shownRange by remember { mutableStateOf(readRange(prefs.getString(K_LAST_RANGE, null))) }
     var rolling by remember { mutableStateOf(false) }
     val pop = remember { Animatable(1f) }
+    // Picked for everyone by someone else (Together): their name over the number.
+    var sharedBy by remember { mutableStateOf<String?>(null) }
+    val seenPlays = remember { HashSet<Long>() }
 
     val from = fromText.toLongOrNull()
     val to = toText.toLongOrNull()
@@ -101,19 +107,16 @@ internal fun RandomNumberScreen(onBack: () -> Unit) {
     val drawnHere = if (range != null && drawnRange == key(range)) drawn else emptyList()
     val allDrawn = noRepeats && range != null && drawnHere.size >= total
 
-    fun pick() {
-        val r = range ?: return
-        if (rolling) return
-        focus.clearFocus()
+    // The shuffle, then [result] lands; a shared pick waits for its moment ([startAtNs]) first.
+    fun rollTo(r: Pair<Long, Long>, result: Long, keep: Boolean, startAtNs: Long = 0L) {
         val (f, t) = r
-        val taken = if (noRepeats) drawnHere.toHashSet() else emptySet()
-        if (taken.size >= total) return
-        val result = randomIn(f, t, taken)
         val before = drawnHere
         scope.launch {
             rolling = true
             shownRange = r
             try {
+                val wait = (startAtNs - System.nanoTime()) / 1_000_000L
+                if (wait > 0) delay(wait)
                 // A quick shuffle that slows down (about 0.6 s), then the pick lands.
                 for (i in 0 until 12) {
                     shown = Random.nextLong(f, t + 1)
@@ -123,7 +126,7 @@ internal fun RandomNumberScreen(onBack: () -> Unit) {
                 shown = result
                 DecideFx.land(context)
                 DecideFx.buzz(context, 25, 150)
-                if (noRepeats) {
+                if (noRepeats && keep) {
                     drawn = (listOf(result) + before).take(MAX_KEPT)
                     drawnRange = key(r)
                 }
@@ -139,13 +142,52 @@ internal fun RandomNumberScreen(onBack: () -> Unit) {
         }
     }
 
+    fun pick() {
+        val r = range ?: return
+        if (rolling) return
+        focus.clearFocus()
+        val taken = if (noRepeats) drawnHere.toHashSet() else emptySet()
+        if (taken.size >= total) return
+        sharedBy = null
+        rollTo(r, randomIn(r.first, r.second, taken), keep = true)
+    }
+
+    // For everyone (Together: an online room or phones nearby): the same number lands on every phone at once.
+    fun pickForEveryone() {
+        val r = range ?: return
+        if (rolling) return
+        focus.clearFocus()
+        val taken = if (noRepeats) drawnHere.toHashSet() else emptySet()
+        if (taken.size >= total) return
+        val payload = JSONObject().put("from", r.first).put("to", r.second).put("n", randomIn(r.first, r.second, taken)).toString()
+        if (!Together.available || !Together.play(Together.TOOL_NUMBER, payload, Random.nextLong())) onOpenGroup()
+    }
+
+    val latest = Together.latest
+    LaunchedEffect(latest?.id) {
+        val play = latest ?: return@LaunchedEffect
+        if (play.tool != Together.TOOL_NUMBER || !seenPlays.add(play.id)) return@LaunchedEffect
+        if (System.nanoTime() - play.startAtNs > 5_000_000_000L) return@LaunchedEffect
+        val o = runCatching { JSONObject(play.payload) }.getOrNull() ?: return@LaunchedEffect
+        val r = o.optLong("from") to o.optLong("to")
+        sharedBy = if (play.mine) null else play.by
+        rollTo(r, o.optLong("n"), keep = r == range, startAtNs = play.startAtNs)
+    }
+
     fun startOver() {
         drawn = emptyList()
         drawnRange = ""
         prefs.edit().remove(K_DRAWN).remove(K_DRAWN_RANGE).apply()
     }
 
-    DecidePage("Random number", onBack, actions = { DecideMoreMenu() }) {
+    DecidePage("Random number", onBack, actions = {
+        if (Together.available) DecideGroupChip(Together.phones, Modifier.padding(end = 2.dp))
+        DecideMoreMenu()
+    }) {
+        sharedBy?.let { by ->
+            Text("$by picked for everyone", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = DecideGroupTint.icon,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             DecideField(
                 fromText, {
@@ -250,7 +292,10 @@ internal fun RandomNumberScreen(onBack: () -> Unit) {
                 DecideButton("All numbers drawn — Start over", sky, onClick = ::startOver, soft = true, icon = Icons.Rounded.Refresh)
             } else {
                 // Taps while it rolls are ignored, rather than greying the button for a moment.
-                DecideButton("Pick a number", sky, onClick = ::pick, enabled = range != null)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DecideButton("Pick a number", sky, onClick = ::pick, enabled = range != null)
+                    DecideButton("Pick for everyone", sky, onClick = ::pickForEveryone, soft = true, icon = Icons.Rounded.Groups, enabled = range != null)
+                }
             }
         }
     }

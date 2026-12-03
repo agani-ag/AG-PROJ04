@@ -1,5 +1,6 @@
 package com.agani.syncup.browser
 
+import com.agani.syncup.ui.remoteTextKeys
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -194,7 +195,7 @@ internal fun EditBar(
                         inner()
                     }
                 },
-                modifier = Modifier.weight(1f).focusRequester(focus),
+                modifier = Modifier.weight(1f).focusRequester(focus).remoteTextKeys(onSubmit),
             )
             if (value.text.isNotEmpty()) PillButton(Icons.Rounded.Close, "Clear") { onValueChange(TextFieldValue("")) }
         }
@@ -239,7 +240,7 @@ internal fun FindBar(webViewProvider: () -> android.webkit.WebView, onClose: () 
                         inner()
                     }
                 },
-                modifier = Modifier.weight(1f).focusRequester(focus),
+                modifier = Modifier.weight(1f).focusRequester(focus).remoteTextKeys { webViewProvider().findNext(true) },
             )
             if (query.isNotEmpty()) Text("$current/$total", fontSize = 12.5.sp, color = cs.onSurfaceVariant)
         }

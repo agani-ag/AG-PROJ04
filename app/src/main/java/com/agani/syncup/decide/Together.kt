@@ -51,6 +51,8 @@ data class SharedPlay(
 object Together {
     const val TOOL_COIN = "coin"
     const val TOOL_WHEEL = "wheel"
+    const val TOOL_NUMBER = "number"
+    const val TOOL_YESNO = "yesno"
 
     /** How far ahead a shared play starts, so it reaches every phone first. */
     const val LEAD_NS = 1_200_000_000L
@@ -64,6 +66,10 @@ object Together {
      * guest in, or a guest linked to the host whose clock is measured. Compose state.
      */
     val available: Boolean
+        get() = TogetherOnline.ready || nearby
+
+    /** In a nearby SyncUp Group that can play together. */
+    private val nearby: Boolean
         get() = when (GroupLink.role) {
             // people = the host + the guests in now.
             GroupRole.HOST -> GroupLink.phase == GroupPhase.HOSTING && GroupLink.people.size >= 2
@@ -74,6 +80,7 @@ object Together {
     /** Phones in the group, this one included; 0 when not in a group. */
     val phones: Int
         get() = when {
+            TogetherOnline.ready -> TogetherOnline.members.coerceAtLeast(1)
             !GroupLink.inGroup -> 0
             GroupLink.isHost -> GroupLink.people.size.coerceAtLeast(1)
             // A guest knows everyone from the host's group message; before the first one: the host and me.
@@ -91,6 +98,13 @@ object Together {
     fun play(tool: String, payload: String, seed: Long = Random.nextLong()): Boolean {
         if (!available || tool.isBlank()) return false
         val id = newId()
+        // An online room (over the internet) first: everyone in it, at the same moment by the clock.
+        if (TogetherOnline.ready) {
+            if (!TogetherOnline.send(id, tool, seed, payload)) return false
+            firstTime(id)
+            show(SharedPlay(id, tool, "", seed, payload, System.nanoTime() + TogetherOnline.LEAD_MS * 1_000_000L))
+            return true
+        }
         return when (GroupLink.role) {
             GroupRole.HOST -> {
                 val at = System.nanoTime() + LEAD_NS
@@ -128,6 +142,19 @@ object Together {
 
     /** GroupLink: a message on Decide's channel (the channel byte already taken off). */
     internal fun onReceive(endpointId: String, body: ByteArray) = onMain { handle(endpointId, body) }
+
+    /** TogetherOnline: a play from someone in the online room. */
+    internal fun onOnline(o: JSONObject) = onMain {
+        // As text (exact), or a number from an older SyncUp (rounded by the relay — kept working).
+        val id = o.optString("id").toLongOrNull() ?: o.optLong("id")
+        val seed = o.optString("seed").toLongOrNull() ?: o.optLong("seed")
+        val tool = o.optString("tool")
+        if (id == 0L || tool.isBlank() || !o.has("seed") || !firstTime(id)) return@onMain
+        // Their clock's moment as mine (phones' clocks come from the network; a slow message joins part-way).
+        val wait = (o.optLong("atWall") - System.currentTimeMillis()).coerceIn(0L, 3_000L)
+        show(SharedPlay(id, tool, o.optString("by").ifBlank { "Someone" }, seed, o.optString("payload"),
+            System.nanoTime() + wait * 1_000_000L))
+    }
 
     /** GroupLink: a new clock measurement (guests). */
     internal fun onClock() = onMain {

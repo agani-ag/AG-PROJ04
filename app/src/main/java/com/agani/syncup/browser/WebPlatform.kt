@@ -962,6 +962,11 @@ class WebPlatform(private val activity: ComponentActivity) {
      * [onLeftPage] runs when the link didn't load anything in the WebView.
      */
     private fun routeUrl(uri: Uri, view: WebView?, onLeftPage: () -> Unit = {}): Boolean {
+        // A SyncUp QR's page (/go/…) or "Open in SyncUp" (syncup://…): open it in the app — the room, file or chat.
+        if (com.agani.syncup.qr.Qr.isOurs(uri.toString())) {
+            com.agani.syncup.qr.Qr.open(uri.toString())
+            return true
+        }
         val handled = when (uri.scheme?.lowercase()) {
             "http", "https" -> {
                 val host = uri.host?.lowercase().orEmpty()
@@ -1006,7 +1011,7 @@ class WebPlatform(private val activity: ComponentActivity) {
                 return true
             }
             !intent.`package`.isNullOrBlank() ->
-                openExternal(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${intent.`package`}")))
+                openExternal(com.agani.syncup.ui.playStoreIntent(activity, intent.`package`.orEmpty()))
             else -> toast("No app found to open this link")
         }
         return false
