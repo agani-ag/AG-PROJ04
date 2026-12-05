@@ -345,6 +345,35 @@ data class RadioChannelsResponse(
     val stations: List<RadioChannel> = emptyList(),
 )
 
+/** SyncUp's own songs (Music → Online): the admin's MP3s at Cloudinary, each played through its link on the server. */
+data class OwnSongsResponse(val songs: List<OwnSongDto> = emptyList())
+
+data class OwnSongDto(
+    val id: Long = 0,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerializedName("duration_ms") val durationMs: Long = 0,
+    /** "timed", "plain" or "" — the lyrics inside the file (the player reads them from it). */
+    val lyrics: String = "",
+    @SerializedName("cover_url") val coverUrl: String = "",
+    /** The server's link: it counts a play and sends the player on to the file. */
+    @SerializedName("play_url") val playUrl: String = "",
+    @SerializedName("added_ms") val addedMs: Long = 0,
+    /** "released" or "demos": which of the admin's two sets it's in (Music → Online opens on Released). */
+    val set: String = "released",
+    /** The MP3's version at Cloudinary: a new one when the admin replaces it (the kept copy is then fetched again). */
+    val version: String = "",
+)
+
+/** One listen of an own song: "play" (30 s listened, or the whole song if shorter; [first] = the first on this phone)
+ *  or "finish" (that play reached the end); [at] = when, in ms (plays heard offline are sent later). */
+data class SongPlayReport(val song: Long, val kind: String, val first: Boolean = false, val at: Long = 0)
+
+data class SongPlaysRequest(val plays: List<SongPlayReport>)
+
+data class SongPlaysResponse(val ok: Boolean = false, val counted: Int = 0)
+
 /** Delivery receipt the app sends back: event is "synced" (downloaded) or "fired" (shown). */
 data class ReminderAckRequest(
     @SerializedName("device_id") val deviceId: String,

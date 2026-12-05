@@ -27,8 +27,10 @@ import androidx.media3.session.SessionToken
 import com.agani.syncup.data.RadioChannel
 import kotlin.random.Random
 
-/** Media ids tell songs from radio stations. A station's shared song (Radio → Files) is a song too. */
+/** Media ids tell songs from radio stations. A station's shared song (Radio → Files) is a song too, and so is one of
+ * SyncUp's own songs (Music → Online; its id is also its key in the phone's kept copies, [OwnSongs]). */
 internal const val SONG_ID = "song:"
+internal const val OWN_ID = "own:"
 internal const val RADIO_ID = "radio:"
 internal const val FILE_ID = "file:"
 
@@ -43,8 +45,9 @@ internal const val MUSIC_PREFS = "music"
 internal const val PREF_SHUFFLE = "shuffle"
 internal const val PREF_REPEAT = "repeat"
 
-/** True while the player is on a song: the phone's own, or one from a station's files (not a station, not empty). */
-internal fun Player.isSong(): Boolean = mediaItemCount > 0 && currentMediaItem?.mediaId?.let { it.startsWith(SONG_ID) || it.startsWith(FILE_ID) } == true
+/** True while the player is on a song: the phone's own, an online one, or one from a station's files (not a station, not empty). */
+internal fun Player.isSong(): Boolean =
+    mediaItemCount > 0 && currentMediaItem?.mediaId?.let { it.startsWith(SONG_ID) || it.startsWith(OWN_ID) || it.startsWith(FILE_ID) } == true
 
 /** True while the player is on a song from a station's files. */
 internal fun Player.isStationFile(): Boolean = currentMediaItem?.mediaId?.startsWith(FILE_ID) == true
@@ -84,6 +87,9 @@ class PlayerHandle internal constructor(private val prefs: SharedPreferences) {
     val isRadio: Boolean get() = item?.mediaId?.startsWith(RADIO_ID) == true
     val songId: Long? get() = item?.mediaId?.takeIf { it.startsWith(SONG_ID) }?.removePrefix(SONG_ID)?.toLongOrNull()
     val stationId: String? get() = item?.mediaId?.takeIf { it.startsWith(RADIO_ID) }?.removePrefix(RADIO_ID)
+
+    /** One of SyncUp's own songs (Music → Online) is playing: it can't go to a party (guests get files from the host). */
+    val isOwnSong: Boolean get() = item?.mediaId?.startsWith(OWN_ID) == true
     val artUri: Uri? get() = item?.mediaMetadata?.artworkUri
 
     /** Song title, or the station's name. */
@@ -214,7 +220,12 @@ class PlayerHandle internal constructor(private val prefs: SharedPreferences) {
 
     fun seekTo(ms: Long) {
         controller?.seekTo(ms)
+        seeks++
     }
+
+    /** Counts seeks: a paused song's seek bar follows one made elsewhere (a tapped lyrics line). */
+    var seeks by mutableIntStateOf(0)
+        private set
 
     fun stop() {
         controller?.run {
@@ -293,8 +304,10 @@ fun rememberPlayerHandle(): PlayerHandle {
 }
 
 internal fun Song.toMediaItem(): MediaItem = MediaItem.Builder()
-    .setMediaId(SONG_ID + id)
+    .setMediaId(mediaId)
     .setUri(uri)
+    // An online song is kept on the phone once played (OwnSongs), per version, so a replay needs no download.
+    .apply { if (online) setCustomCacheKey(cacheKey) }
     .setMediaMetadata(
         MediaMetadata.Builder()
             .setTitle(title)

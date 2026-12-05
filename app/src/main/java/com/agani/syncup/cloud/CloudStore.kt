@@ -58,8 +58,15 @@ interface CloudSource {
     suspend fun upload(path: String, src: UploadSource, onProgress: (Long) -> Unit): CloudItem?
     suspend fun delete(item: CloudItem)
     suspend fun rename(item: CloudItem, newName: String): CloudItem
+    /** A new file over [item] (user, 5 Dec 2026): the same name, link, folder and tags; only the contents change. */
+    suspend fun replace(item: CloudItem, src: UploadSource, onProgress: (Long) -> Unit): CloudItem?
     suspend fun createFolder(path: String)
     suspend fun deleteFolder(path: String)
+    /**
+     * Refresh (user, 5 Dec 2026: "a file name change shows when I tap Refresh"): what was read from Cloudinary a
+     * moment ago is read again on the next [list], so the folder is as it is right now.
+     */
+    fun forget() {}
 }
 
 /** Server calls with the person's sign-in; errors in the server's own words. */
@@ -113,6 +120,27 @@ internal fun newPublicId(folder: String, name: String, kind: String): String {
 }
 
 private fun parent(path: String) = path.substringBeforeLast('/', "")
+
+/**
+ * A replacement must be the same kind of file: Cloudinary keeps one kind per file (a picture, a video or sound, or
+ * any other file), and another file's id ends with its extension, so that must match too.
+ */
+internal fun sameKind(item: CloudItem, src: UploadSource): Boolean {
+    if (kindOf(src.mime, src.name) != item.resourceType) return false
+    if (item.resourceType != "raw") return true
+    val ext = { name: String -> name.substringAfterLast('/').substringAfterLast('.', "").lowercase() }
+    return ext(item.publicId) == ext(src.name)
+}
+
+/** Why [sameKind] said no, in the person's words. */
+internal fun otherKind(item: CloudItem) = CloudException(
+    when {
+        item.resourceType == "image" -> "Replace it with a picture."
+        item.resourceType == "video" -> "Replace it with a video or sound."
+        item.ext.isNotBlank() -> "Replace it with a .${item.ext} file."
+        else -> "Replace it with the same kind of file."
+    },
+)
 
 /** One file as Cloudinary describes it (Admin API, search): its display name with the file's extension. */
 internal fun cloudItemOf(r: JSONObject): CloudItem {
@@ -227,6 +255,10 @@ class OwnSource(private val context: Context, private val access: CloudAccess) :
     private class Seen(val at: Long, val found: List<Found>, val listed: Map<String, String>)
     private var seen: Seen? = null
     private val seenLock = Mutex()
+
+    override fun forget() {
+        seen = null
+    }
     /** Deleted or renamed away on this phone: Cloudinary's search may still have them for a little while. */
     private val gone: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
 
@@ -312,6 +344,16 @@ class OwnSource(private val context: Context, private val access: CloudAccess) :
         }
         if (to != item.publicId) gone += item.publicId
         return item.copy(publicId = to, name = name, url = url)
+    }
+
+    override suspend fun replace(item: CloudItem, src: UploadSource, onProgress: (Long) -> Unit): CloudItem? {
+        if (!sameKind(item, src)) throw otherKind(item)
+        val signed = server(context) {
+            api.cloudSign(it, mapOf("action" to "replace", "public_id" to item.publicId, "resource_type" to item.resourceType,
+                "name" to src.name, "mime" to src.mime))
+        }
+        val result = CloudHttp.upload(signed.url, signed.params, src, onProgress)
+        return report(result, signed.name ?: item.name) // listed again under its own name
     }
 
     override suspend fun createFolder(path: String) {
@@ -414,6 +456,8 @@ class AdminSource(private val context: Context, private val creds: CloudCreds) :
 
     /** Every file under a folder, as a search found it, by folder (kept [FRESH_MS]); null = too many to count. */
     private val under = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Found>?>>()
+
+    override fun forget() = under.clear()
     /** Added or deleted from this phone since: Cloudinary's search may take a moment to show it. */
     private val added = java.util.concurrent.CopyOnWriteArrayList<Found>()
     private val gone: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
@@ -595,6 +639,27 @@ class AdminSource(private val context: Context, private val creds: CloudCreds) :
         return item.copy(publicId = to, name = name, url = url)
     }
 
+    override suspend fun replace(item: CloudItem, src: UploadSource, onProgress: (Long) -> Unit): CloudItem? {
+        if (!sameKind(item, src)) throw otherKind(item)
+        // Own Songs are replaced on the admin page (it reads the new MP3's tags and keeps the song's numbers).
+        if (item.publicId.startsWith(creds.base.trim('/') + "/songs/")) {
+            throw CloudException("That's one of SyncUp's songs: replace it on the admin page (Own Songs).")
+        }
+        // Its folder and tags as Cloudinary has them, kept.
+        val info = withContext(Dispatchers.IO) { CloudHttp.adminGet(creds, "resources/${item.resourceType}/upload/${item.publicId}") }
+        val tags = info.optJSONArray("tags")?.let { a -> (0 until a.length()).joinToString(",") { a.optString(it) } }.orEmpty()
+        val params = mutableMapOf("public_id" to item.publicId, "overwrite" to "true", "invalidate" to "true", "timestamp" to now())
+        if (tags.isNotBlank()) params["tags"] = tags
+        val folder = info.str("asset_folder")
+        if (folderMode == "dynamic" && folder.isNotEmpty()) params["asset_folder"] = folder
+        val r = CloudHttp.upload("$apiBase/${item.resourceType}/upload", signed(params), src, onProgress)
+        if (isOwnFolder(item.publicId)) runCatching {
+            val body = JsonParser.parseString(JSONObject().put("result", r).put("name", item.name).toString()).asJsonObject
+            server(context) { api.cloudUploaded(it, body) }
+        }
+        return items(JSONObject().put("resources", org.json.JSONArray().put(r))).firstOrNull()?.copy(name = item.name)
+    }
+
     override suspend fun createFolder(path: String) {
         withContext(Dispatchers.IO) { CloudHttp.adminPost(creds, "folders/$path") }
         if (isOwnFolder(path)) runCatching { server(context) { api.cloudFolderCreate(it, mapOf("path" to path)) } }
@@ -680,7 +745,7 @@ object CloudEvents {
 }
 
 // =============================================================================================== uploads
-/** One file going up, shown under the folder while it uploads. */
+/** One file going up, shown under the folder while it uploads ([name]: "Replacing …" for a Replace). */
 class CloudUpload(val id: Long, val name: String, val folder: String, val size: Long) {
     var sent by mutableLongStateOf(0L)
     var state by mutableStateOf("waiting") // waiting | uploading | done | failed
@@ -711,6 +776,21 @@ object CloudUploads {
                         .onFailure { job.state = "failed"; job.error = it.message ?: "Couldn't upload." }
                     finished++
                 }
+            }
+        }
+    }
+
+    /** A new file over [item] (Replace), in the same queue as uploads. */
+    fun replace(source: CloudSource, folder: String, item: CloudItem, file: UploadSource) {
+        val job = CloudUpload(nextId++, "Replacing ${item.name}", folder, file.size)
+        list += job
+        scope.launch {
+            oneAtATime.withLock {
+                job.state = "uploading"
+                runCatching { source.replace(item, file) { sent -> job.sent = sent } }
+                    .onSuccess { job.state = "done"; job.sent = job.size }
+                    .onFailure { job.state = "failed"; job.error = it.message ?: "Couldn't replace it." }
+                finished++
             }
         }
     }

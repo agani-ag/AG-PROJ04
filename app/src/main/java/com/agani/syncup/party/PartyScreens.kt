@@ -97,6 +97,10 @@ import com.agani.syncup.group.GroupRoom
 import com.agani.syncup.group.GroupRoomsCard
 import com.agani.syncup.music.LocalPlayer
 import com.agani.syncup.music.LocalSongs
+import com.agani.syncup.music.LyricsButton
+import com.agani.syncup.music.LyricsLook
+import com.agani.syncup.music.LyricsPage
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.agani.syncup.music.NoteBox
 import com.agani.syncup.music.SectionHead
 import com.agani.syncup.music.Song
@@ -539,23 +543,23 @@ private fun SyncAdjustRow(context: Context) {
 @Composable
 private fun NowPlayingCard(host: Boolean) {
     val track = Party.current
-    var position by remember { mutableLongStateOf(Party.positionMs()) }
-    LaunchedEffect(track?.id, Party.paused) {
-        while (true) {
-            position = Party.positionMs()
-            delay(500)
-        }
-    }
-    var dragging by remember { mutableStateOf<Float?>(null) }
     val pink = partyPink()
+    var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(CardShape).background(pink).padding(18.dp),
     ) {
-        Text(
-            Party.roomName + if (host) " · you're the host" else "",
-            color = Color.White.copy(alpha = .85f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 12.dp),
-        )
+        // The room's name, and Lyrics only when the playing song's file has them (one height either way).
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(32.dp).padding(bottom = 4.dp)) {
+            Text(
+                Party.roomName + if (host) " · you're the host" else "",
+                color = Color.White.copy(alpha = .85f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            if (track != null && Party.lyrics[track.id] != null) {
+                LyricsButton(onClick = { lyricsOpen = true }, container = Color.White.copy(alpha = .2f), content = Color.White)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(58.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .18f)), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(28.dp))
@@ -575,46 +579,90 @@ private fun NowPlayingCard(host: Boolean) {
                 )
             }
         }
-        if (track != null) {
-            if (host) {
-                Slider(
-                    value = dragging ?: position.toFloat(),
-                    valueRange = 0f..track.durationMs.coerceAtLeast(1).toFloat(),
-                    onValueChange = { dragging = it },
-                    onValueChangeFinished = {
-                        dragging?.let { Party.seekTo(it.toLong()) }
-                        dragging = null
-                    },
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = .3f)),
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            } else {
-                Box(Modifier.padding(top = 18.dp, bottom = 8.dp).fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .3f))) {
-                    Box(Modifier.fillMaxWidth((position.toFloat() / track.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
-                }
-            }
-            Row {
-                Text(formatMs(position), color = Color.White.copy(alpha = .85f), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Text(formatMs(track.durationMs), color = Color.White.copy(alpha = .85f), fontSize = 12.sp)
-            }
-        }
-        if (host) {
-            Row(horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                IconButton(onClick = { Party.previous() }, enabled = track != null) {
-                    Icon(Icons.Rounded.SkipPrevious, "Previous", tint = Color.White.copy(alpha = if (track != null) 1f else .5f), modifier = Modifier.size(30.dp))
-                }
-                Box(
-                    Modifier.size(58.dp).clip(CircleShape).background(Color.White).clickable(enabled = track != null) { Party.togglePause() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(if (Party.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (Party.paused) "Play" else "Pause", tint = pink, modifier = Modifier.size(32.dp))
-                }
-                IconButton(onClick = { Party.next() }, enabled = Party.upNext.isNotEmpty()) {
-                    Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White.copy(alpha = if (Party.upNext.isNotEmpty()) 1f else .5f), modifier = Modifier.size(30.dp))
-                }
-            }
-        }
+        PartyProgress(host)
+        if (host) PartyButtons()
         SyncLine(host)
+    }
+    if (lyricsOpen && track != null) PartyLyricsPage(host, onClose = { lyricsOpen = false })
+}
+
+/** Where the playing song is: the host can move it (a slider); a guest sees it (a bar). White, on the party pink. */
+@Composable
+private fun PartyProgress(host: Boolean) {
+    val track = Party.current ?: return
+    var position by remember { mutableLongStateOf(Party.positionMs()) }
+    LaunchedEffect(track.id, Party.paused) {
+        while (true) {
+            position = Party.positionMs()
+            delay(500)
+        }
+    }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    Column {
+        if (host) {
+            Slider(
+                value = dragging ?: position.toFloat(),
+                valueRange = 0f..track.durationMs.coerceAtLeast(1).toFloat(),
+                onValueChange = { dragging = it },
+                onValueChangeFinished = {
+                    dragging?.let { Party.seekTo(it.toLong()) }
+                    dragging = null
+                },
+                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = .3f)),
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        } else {
+            Box(Modifier.padding(top = 18.dp, bottom = 8.dp).fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = .3f))) {
+                Box(Modifier.fillMaxWidth((position.toFloat() / track.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
+            }
+        }
+        Row {
+            Text(formatMs(position), color = Color.White.copy(alpha = .85f), fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(formatMs(track.durationMs), color = Color.White.copy(alpha = .85f), fontSize = 12.sp)
+        }
+    }
+}
+
+/** The host's previous · play / pause · next (the DJ's buttons). */
+@Composable
+private fun PartyButtons() {
+    val track = Party.current
+    val pink = partyPink()
+    Row(horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        IconButton(onClick = { Party.previous() }, enabled = track != null) {
+            Icon(Icons.Rounded.SkipPrevious, "Previous", tint = Color.White.copy(alpha = if (track != null) 1f else .5f), modifier = Modifier.size(30.dp))
+        }
+        Box(
+            Modifier.size(58.dp).clip(CircleShape).background(Color.White).clickable(enabled = track != null) { Party.togglePause() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(if (Party.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (Party.paused) "Play" else "Pause", tint = pink, modifier = Modifier.size(32.dp))
+        }
+        IconButton(onClick = { Party.next() }, enabled = Party.upNext.isNotEmpty()) {
+            Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White.copy(alpha = if (Party.upNext.isNotEmpty()) 1f else .5f), modifier = Modifier.size(30.dp))
+        }
+    }
+}
+
+/**
+ * The party's Lyrics page: the playing song's lyrics on the party pink, following the party's own clock — so every
+ * phone shows the same line at the same moment. The host can tap a line to move the party there; guests read along.
+ */
+@Composable
+private fun PartyLyricsPage(host: Boolean, onClose: () -> Unit) {
+    val track = Party.current
+    LyricsPage(
+        title = track?.title.orEmpty(), subtitle = track?.artist.orEmpty(),
+        lyrics = track?.let { Party.lyrics[it.id] }, known = track != null,
+        look = LyricsLook(partyPink(), Color.White),
+        position = { Party.positionMs() }, playing = !Party.paused,
+        onSeek = if (host) ({ Party.seekTo(it) }) else null,
+        onClose = onClose,
+    ) {
+        Column {
+            PartyProgress(host)
+            if (host) PartyButtons()
+        }
     }
 }
 

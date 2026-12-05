@@ -6,25 +6,29 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +38,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -58,16 +63,16 @@ import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.agani.syncup.ui.theme.isLight
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlin.math.exp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-// Now playing's picture: the cover, or — after a tap — the song's waves on a heart-rate monitor that
-// fills the square. Remembered for the next songs and next time.
-private const val PREF_WAVES = "waves_on"
-private const val PREF_HINT_SONGS = "waves_hint_songs"
-private const val PREF_HINT_LAST = "waves_hint_last"
-private const val PREF_HINT_DONE = "waves_hint_done"
+// Now playing's square, swiped sideways: the cover, the song's waves on a heart-rate monitor, and — when the
+// song's file has them — its lyrics. "Swipe for…" shows on the cover for the first few songs, until the first swipe.
+private const val PREF_HINT_SONGS = "swipe_hint_songs"
+private const val PREF_HINT_LAST = "swipe_hint_last"
+private const val PREF_HINT_DONE = "swipe_hint_done"
 private const val HINT_SONGS = 3
 
 private val COVER_SHAPE = RoundedCornerShape(28.dp)
@@ -79,43 +84,72 @@ private val MONITOR = Color(0xFF0B0F14)
 private val GRID = Color(0x0FFFFFFF)
 
 /**
- * The cover in [boxModifier]'s square — tap for the waves, tap the waves for the cover. [overlay] sits
- * on top of both (the LIVE badge).
+ * Now playing's square (user, 5 Dec 2026): always the cover first; swipe for the song's waves, and once more for its
+ * [lyrics] when its file has them. A tap on the cover or the waves goes on to the next (the TV remote's way there);
+ * the dots under the square say how many there are. [overlay] stays on top while swiping (a station's LIVE badge).
  */
 @Composable
-internal fun CoverOrWaves(player: PlayerHandle, boxModifier: Modifier, overlay: @Composable BoxScope.() -> Unit = {}) {
+internal fun CoverPager(
+    player: PlayerHandle,
+    modifier: Modifier,
+    lyrics: (@Composable () -> Unit)? = null,
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(MUSIC_PREFS, Context.MODE_PRIVATE) }
-    var waves by remember { mutableStateOf(prefs.getBoolean(PREF_WAVES, false)) }
     val glow = rememberGlow(player.artUri, player.isRadio)
+    val pages = if (lyrics != null) 3 else 2
+    val pager = rememberPagerState { pages }
+    val scope = rememberCoroutineScope()
 
-    // "Tap for waves" on the cover for the first few songs, until the first tap.
     val itemId = player.item?.mediaId
     var hint by remember { mutableStateOf(false) }
-    LaunchedEffect(itemId, waves) {
-        hint = !waves && itemId != null && hintFor(prefs, itemId)
+    LaunchedEffect(itemId) {
+        hint = itemId != null && hintFor(prefs, itemId)
     }
-
-    val flip = {
-        waves = !waves
-        hint = false
-        prefs.edit().putBoolean(PREF_WAVES, waves).putBoolean(PREF_HINT_DONE, true).apply()
+    LaunchedEffect(pager.currentPage) {
+        if (pager.currentPage != 0) {
+            hint = false
+            prefs.edit().putBoolean(PREF_HINT_DONE, true).apply()
+        }
     }
+    val go: (Int) -> Unit = { page -> scope.launch { pager.animateScrollToPage(page) } }
 
-    Box(boxModifier) {
-        Crossfade(waves, animationSpec = tween(200), label = "cover-waves") { on ->
-            if (on) {
-                Box(Modifier.fillMaxSize().clip(COVER_SHAPE).clickable(onClickLabel = "Show cover", onClick = flip)) {
-                    Monitor(player, glow)
-                }
-            } else {
-                Box(Modifier.fillMaxSize().clip(COVER_SHAPE).clickable(onClickLabel = "Show waves", onClick = flip)) {
-                    ArtworkTile(player.artUri, player.isRadio, Modifier.fillMaxSize(), radius = 28.dp, large = true)
-                    if (hint) TapHint(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp))
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            HorizontalPager(pager, Modifier.fillMaxSize(), pageSpacing = 16.dp) { page ->
+                when (page) {
+                    0 -> Box(Modifier.fillMaxSize().clip(COVER_SHAPE).clickable(onClickLabel = "Show waves") { go(1) }) {
+                        ArtworkTile(player.artUri, player.isRadio, Modifier.fillMaxSize(), radius = 28.dp, large = true)
+                        if (hint) SwipeHint(lyrics != null, Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp))
+                    }
+                    1 -> Box(
+                        Modifier.fillMaxSize().clip(COVER_SHAPE)
+                            .clickable(onClickLabel = if (lyrics != null) "Show lyrics" else "Show cover") { go(if (lyrics != null) 2 else 0) },
+                    ) {
+                        Monitor(player, glow)
+                    }
+                    else -> Box(Modifier.fillMaxSize()) { lyrics?.invoke() }
                 }
             }
+            overlay()
         }
-        overlay()
+        PagerDots(pages, pager.currentPage, Modifier.padding(top = 12.dp))
+    }
+}
+
+/** One dot a page, the one showing longer and darker. */
+@Composable
+private fun PagerDots(count: Int, current: Int, modifier: Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(count) { i ->
+            val on = i == current
+            Box(
+                Modifier.size(width = if (on) 16.dp else 6.dp, height = 6.dp).clip(RoundedCornerShape(50))
+                    .background(color.copy(alpha = if (on) .7f else .25f)),
+            )
+        }
     }
 }
 
@@ -130,14 +164,14 @@ private fun hintFor(prefs: SharedPreferences, id: String): Boolean {
 }
 
 @Composable
-private fun TapHint(modifier: Modifier) {
+private fun SwipeHint(lyrics: Boolean, modifier: Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.clip(RoundedCornerShape(13.dp)).background(Color(0x990F172A)).padding(horizontal = 11.dp, vertical = 5.dp),
     ) {
         Icon(Icons.Rounded.GraphicEq, null, tint = Color.White, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Tap for waves", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Color.White)
+        Text(if (lyrics) "Swipe for waves · lyrics" else "Swipe for waves", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Color.White)
     }
 }
 
@@ -364,7 +398,7 @@ private fun rememberGlow(uri: Uri?, radio: Boolean): Color {
 private fun rememberCoverHue(uri: Uri?): FloatArray? {
     val context = LocalContext.current
     val hue by produceState(uri?.let { CoverHues.cached(it) }, uri) {
-        value = if (uri == null || !Artwork.isLocal(uri)) null
+        value = if (uri == null || !Artwork.canLoad(uri)) null
         else CoverHues.cached(uri) ?: withContext(Dispatchers.IO) { CoverHues.find(context, uri) }
     }
     return hue

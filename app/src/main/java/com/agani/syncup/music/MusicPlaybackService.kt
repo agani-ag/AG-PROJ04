@@ -12,9 +12,11 @@ import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
@@ -54,6 +56,7 @@ class MusicPlaybackService : MediaSessionService() {
     private val main = Handler(Looper.getMainLooper())
     private val stationRetries = StationRetries { main.post { session?.player?.let { unstick(it) } } }
     private val boostEffect = BoostEffect()
+    private var playCounter: PlayCounter? = null
     private var closedSince = 0L
     private var lastClosedAt = 0L
     private var quickCloses = 0
@@ -70,7 +73,8 @@ class MusicPlaybackService : MediaSessionService() {
         super.onCreate()
         // WavesRenderersFactory: Now playing's waves read the sound on its way out (SoundWaves).
         // Station files (Radio → Files) are reached by the station's key: looked up again on every connection.
-        val sources = stationDataSourceFactory(DefaultDataSource.Factory(this))
+        // Own songs (Music → Online) are kept on the phone once played; station files find their station.
+        val sources = OwnSongs.cacheDataSourceFactory(this, stationDataSourceFactory(DefaultDataSource.Factory(this)))
         val player = ExoPlayer.Builder(this, WavesRenderersFactory(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(stationRetries))
             .setAudioAttributes(
@@ -103,6 +107,21 @@ class MusicPlaybackService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 refreshModeButtons()
                 followStation(player)
+                // The next song's lyrics come with its tags (below); until then, none.
+                if (mediaItem?.mediaId != NowLyrics.mediaId) NowLyrics.set(mediaItem?.mediaId, null, known = false)
+            }
+
+            // The song's tags are read: its lyrics, if the file carries any (Lyrics.kt). Not a station's.
+            override fun onTracksChanged(tracks: Tracks) {
+                val id = player.currentMediaItem?.mediaId
+                when {
+                    !player.isSong() -> NowLyrics.set(id, null, known = true)
+                    tracks.groups.isEmpty() -> if (id != NowLyrics.mediaId) NowLyrics.set(id, null, known = false)
+                    // Read once per song: a repeat (or the same song again) keeps the same lyrics, so the Lyrics
+                    // views keep their place (scrolled by hand, "Back to now").
+                    id == NowLyrics.mediaId && NowLyrics.known -> Unit
+                    else -> NowLyrics.set(id, Lyrics.fromTracks(tracks), known = true)
+                }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) = refreshModeButtons()
@@ -132,6 +151,9 @@ class MusicPlaybackService : MediaSessionService() {
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) = boostEffect.apply(audioSessionId, MusicBoost.boost)
         })
+        // Own songs' plays (Music → Online): counted after 30 s listened, sent to the server when online (SongPlays.kt).
+        playCounter = PlayCounter(this, player, main).also { player.addListener(it); it.start() }
+        SongPlays.sendWaiting(this)
         // Now playing's Boost (100 / 200 / 300%).
         MusicBoost.init(this)
         boostEffect.apply(player.audioSessionId, MusicBoost.boost)
@@ -298,6 +320,8 @@ class MusicPlaybackService : MediaSessionService() {
         main.removeCallbacks(reconnect)
         RadioLive.stop()
         MusicBoost.onChange = null
+        playCounter?.release()
+        playCounter = null
         boostEffect.release()
         session?.run {
             player.release()
@@ -305,6 +329,7 @@ class MusicPlaybackService : MediaSessionService() {
         }
         session = null
         SoundWaves.clear()
+        NowLyrics.set(null, null, known = false)
         artIo.shutdown()
         super.onDestroy()
     }
@@ -339,7 +364,7 @@ private const val STATION_RETRIES = 23
 private const val RECONNECT_WINDOW_MS = 300_000L
 private const val RECONNECT_QUICK_MS = 30_000L
 
-/** Notification / lock-screen cover art: songs' art from MediaStore, anything else the default way. */
+/** Notification / lock-screen cover art: songs' art from MediaStore and online covers (one shared copy), anything else the default way. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class SongArtLoader(
     private val context: Context,
@@ -347,6 +372,13 @@ private class SongArtLoader(
     private val io: ListeningExecutorService,
 ) : BitmapLoader by fallback {
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> =
-        if (Artwork.isLocal(uri)) io.submit<Bitmap> { Artwork.load(context, uri, Artwork.LARGE) ?: throw IOException("No cover art") }
+        if (Artwork.canLoad(uri)) io.submit<Bitmap> { Artwork.load(context, uri, Artwork.LARGE) ?: throw IOException("No cover art") }
         else fallback.loadBitmap(uri)
+
+    // The notification and lock screen: an online song shows the admin's cover, which can be changed — the picture
+    // inside its MP3 may be an older one. (Songs on the phone: the picture in the file first, as before.)
+    override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
+        val uri = metadata.artworkUri
+        return if (uri != null && Artwork.isWeb(uri)) loadBitmap(uri) else fallback.loadBitmapFromMetadata(metadata)
+    }
 }

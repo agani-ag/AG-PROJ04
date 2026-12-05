@@ -433,6 +433,10 @@ fun StationFolderScreen(
             ) {
                 top()
                 if (problem == null) BarIcon(Icons.Rounded.Search, "Search this folder") { searching = true }
+                // Refresh (user, 5 Dec 2026: on every Cloud screen, so a changed name shows): this folder, read again.
+                if (loading && listing != null) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                } else BarIcon(Icons.Rounded.Refresh, "Refresh") { reload++ }
                 BarIcon(Icons.Rounded.MoreVert, "More") { showMenu = true }
             }
         }

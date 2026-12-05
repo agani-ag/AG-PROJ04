@@ -12,10 +12,18 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
-/** One song on the phone (from MediaStore). Nothing about it leaves the device. */
+/**
+ * One song: on the phone (from MediaStore — nothing about it leaves the device), or one of SyncUp's own songs
+ * (Music → Online, [online]: [uri] is its play link on SyncUp's server, [cover] its picture).
+ */
 data class Song(
     val id: Long,
     val title: String,
@@ -28,9 +36,23 @@ data class Song(
     val folder: String = "",
     /** When it was added to the phone, seconds since 1970 (the Sort menu's "Newest added"). */
     val addedSec: Long = 0L,
+    /** One of SyncUp's own songs, streamed (see [OwnSongs]). */
+    val online: Boolean = false,
+    /** An online song's cover picture; null when it has none. */
+    val cover: Uri? = null,
+    /** An online song from the Demos set (not yet released); Music → Online shows these behind its Demos button. */
+    val demo: Boolean = false,
+    /** An online song's MP3 version (see [OwnSongs]): the copy kept on the phone is per version. */
+    val version: String = "",
 ) {
+    /** Where the player keeps an online song's copy: per version, so a replaced MP3 is fetched again. */
+    val cacheKey: String get() = if (version.isBlank()) mediaId else "$mediaId@$version"
+
     /** Where the list, the player and its notification load the cover art from (see [Artwork]). */
-    val artUri: Uri get() = Artwork.uriFor(uri, albumId)
+    val artUri: Uri? get() = if (online) cover else Artwork.uriFor(uri, albumId)
+
+    /** The player's id for it: the phone's songs and the online ones never mix up. */
+    val mediaId: String get() = (if (online) OWN_ID else SONG_ID) + id
 }
 
 /** The phone's own songs, read from MediaStore. */
@@ -118,8 +140,9 @@ object LocalSongs {
 }
 
 /**
- * Cover art: the song file's own picture on Android 10+, its album's art before that. Decoded
- * pictures are kept in a small memory cache shared by the song list, the player and its notification.
+ * Cover art: the song file's own picture on Android 10+, its album's art before that; an online song's
+ * cover from the web. Decoded pictures are kept in a small memory cache shared by the song list, the
+ * player and its notification.
  */
 object Artwork {
     /** Pixel sizes the art is decoded at, so rows and the big player reuse cached pictures. */
@@ -132,11 +155,26 @@ object Artwork {
     }
     private val missing: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
+    // Online covers: downloaded once (one download at a time per cover), every size and the notification decode from it.
+    // Each is also kept on the phone (cacheDir/covers, by its address) so it shows offline; a changed cover has a new
+    // address, so it's fetched again when online, and the old file ages out ([COVERS_KEPT]).
+    private const val COVERS_KEPT = 30L * 1024 * 1024
+    private val webFiles = object : LruCache<String, ByteArray>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
+    private val webLocks = ConcurrentHashMap<String, Any>()
+
     fun uriFor(song: Uri, albumId: Long): Uri =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) song else ContentUris.withAppendedId(ALBUM_ART, albumId)
 
     /** Only MediaStore art is ours to load; anything else goes to the player's default loader. */
     fun isLocal(uri: Uri) = uri.authority == MediaStore.AUTHORITY
+
+    /** An online song's cover (Music → Online). */
+    internal fun isWeb(uri: Uri) = uri.scheme == "https" || uri.scheme == "http"
+
+    /** Pictures the song list and the player load themselves: MediaStore art and online covers. */
+    fun canLoad(uri: Uri) = isLocal(uri) || isWeb(uri)
 
     fun cached(uri: Uri, px: Int): Bitmap? = cache.get("$uri@$px")
 
@@ -145,6 +183,12 @@ object Artwork {
         val key = "$uri@$px"
         cache.get(key)?.let { return it }
         if (key in missing) return null
+        if (isWeb(uri)) {
+            // No connection now isn't "no picture": only a cover that isn't there is remembered as missing.
+            val bitmap = runCatching { download(context, uri, px) }.getOrElse { return null }
+            if (bitmap == null) missing += key else cache.put(key, bitmap)
+            return bitmap
+        }
         val bitmap = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 context.contentResolver.loadThumbnail(uri, Size(px, px), null)
@@ -154,6 +198,66 @@ object Artwork {
         }.getOrNull()
         if (bitmap == null) missing += key else cache.put(key, bitmap)
         return bitmap
+    }
+
+    /** An online cover, decoded near [px]. Null when the server says it isn't there; throws when it can't be reached. */
+    private fun download(context: Context, uri: Uri, px: Int): Bitmap? {
+        val bytes = webFile(context, uri.toString()) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= px) sample *= 2
+        val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        return scaled(b, px)
+    }
+
+    private fun webFile(context: Context, url: String): ByteArray? {
+        webFiles.get(url)?.let { return it }
+        synchronized(webLocks.getOrPut(url) { Any() }) {
+            webFiles.get(url)?.let { return it }
+            val kept = keptCover(context, url)
+            runCatching { kept.takeIf { it.isFile }?.readBytes() }.getOrNull()?.let { bytes ->
+                kept.setLastModified(System.currentTimeMillis()) // recently shown: kept longest
+                webFiles.put(url, bytes)
+                return bytes
+            }
+            val conn = URL(url).openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 15_000
+                if (conn.responseCode in 400..499) return null
+                if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+                return conn.inputStream.use { it.readBytes() }.also { bytes ->
+                    webFiles.put(url, bytes)
+                    keep(kept, bytes)
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    /** Where a cover is kept on the phone: named by its address. */
+    private fun keptCover(context: Context, url: String): File {
+        val name = MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
+        return File(File(context.cacheDir, "covers"), name)
+    }
+
+    /** Saves a cover; past [COVERS_KEPT] in all, the longest-unshown go. */
+    private fun keep(file: File, bytes: ByteArray) = runCatching {
+        val dir = file.parentFile ?: return@runCatching
+        dir.mkdirs()
+        val part = File(dir, file.name + ".part")
+        part.writeBytes(bytes)
+        if (!part.renameTo(file)) part.delete()
+        val all = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return@runCatching
+        var total = all.sumOf { it.length() }
+        if (total <= COVERS_KEPT) return@runCatching
+        for (old in all) {
+            if (total <= COVERS_KEPT * 3 / 4 || old == file) break
+            total -= old.length()
+            old.delete()
+        }
     }
 
     private fun scaled(b: Bitmap, px: Int): Bitmap {

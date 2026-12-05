@@ -228,6 +228,8 @@ private fun PickerFrame(
     subtitle: String,
     onBack: () -> Unit,
     onClose: () -> Unit,
+    /** Refresh (user, 5 Dec 2026: on every Cloud screen): what this page lists, read again. */
+    onRefresh: () -> Unit,
     bottom: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -253,6 +255,7 @@ private fun PickerFrame(
         val extra = with(density) { (outerBottom - innerBottom).coerceAtLeast(0).toDp() }
         Column(Modifier.fillMaxSize().background(cs.background).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = extra)) {
             ToolTopBar(title, onBack, subtitle = subtitle) {
+                BarIcon(Icons.Rounded.Refresh, "Refresh", onClick = onRefresh)
                 BarIcon(Icons.Rounded.Close, "Close", onClick = onClose)
             }
             Box(Modifier.weight(1f)) { content() }
@@ -329,6 +332,10 @@ fun CloudFolderPicker(title: String, confirm: String, onDismiss: () -> Unit, onP
 
     PickerFrame(
         title, label, onBack = { up() }, onClose = onDismiss,
+        onRefresh = {
+            src?.forget()
+            if (src == null) opening++ else reload++
+        },
         bottom = {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { naming = true }, enabled = src != null && folders != null, modifier = Modifier.heightIn(min = 50.dp)) {
@@ -389,6 +396,7 @@ fun CloudFolderPicker(title: String, confirm: String, onDismiss: () -> Unit, onP
  */
 @Composable
 fun SharedFolderPicker(title: String, confirm: String, onDismiss: () -> Unit, onPick: (FolderRef, String) -> Unit) {
+    val scope = rememberCoroutineScope()
     var stack by remember { mutableStateOf(emptyList<FolderRef>()) }
     var folders by remember { mutableStateOf<List<StationFolder>?>(null) }
     var uploadFolder by remember { mutableStateOf<String?>(null) }
@@ -428,6 +436,12 @@ fun SharedFolderPicker(title: String, confirm: String, onDismiss: () -> Unit, on
     }
     PickerFrame(
         title, label, onBack = { up() }, onClose = onDismiss,
+        onRefresh = {
+            if (ref != null) reload++ else scope.launch {
+                runCatching { Stations.refresh(force = true) }
+                runCatching { Stations.checkTakesFiles() }
+            }
+        },
         bottom = {
             when {
                 ref == null -> PickNote("Stations share folders from their PC. Pick one, then the folder to put it in.")

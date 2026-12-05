@@ -10,8 +10,9 @@ import java.nio.ByteBuffer
  * Control messages ("t" = type):
  *   guest → host  hello {token, name, have{track: pieces (BitSet, base64)}}   ping {id, a}
  *                 add {req, title, artist, ms, size, mime}   want {track, piece}   at {track, at (bytes read)}   bye
+ *                 lyrics {track, text} (a song it added: its file's lyrics, LRC or plain)
  *   host → guest  state {…room, queue, current, t0, paused, pos}   pong {id, a, b, c}
- *                 addok {req, track}   addno {req}   end
+ *                 addok {req, track}   addno {req}   end   lyrics {track, text} (the playing / next song's)
  */
 internal object PartyWire {
     const val SERVICE_ID = "com.agani.syncup.party"

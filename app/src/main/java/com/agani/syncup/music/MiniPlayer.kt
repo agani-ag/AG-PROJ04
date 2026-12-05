@@ -40,7 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -150,16 +150,21 @@ internal fun artTint(uri: Uri?, radio: Boolean): ToolTint =
     if (radio) ToolTint.ORANGE else ART_TINTS[((uri?.hashCode() ?: 0) and 0x7fffffff) % ART_TINTS.size]
 
 /**
- * Cover art for a song (from MediaStore), or a soft coloured tile with a note / radio glyph when
+ * Cover art for a song (from MediaStore, or an online song's cover), or a soft coloured tile with a note / radio glyph when
  * there's none. Loads off the main thread and reuses [Artwork]'s cache.
  */
 @Composable
 internal fun ArtworkTile(uri: Uri?, radio: Boolean, modifier: Modifier, radius: Dp, large: Boolean = false) {
     val context = LocalContext.current
     val px = if (large) Artwork.LARGE else Artwork.SMALL
-    val bitmap by produceState(initialValue = uri?.let { Artwork.cached(it, px) }, uri, px) {
-        if (uri != null && value == null && Artwork.isLocal(uri)) value = withContext(Dispatchers.IO) { Artwork.load(context, uri, px) }
+    // The picture belongs to this uri: a new song (the mini player / Now playing go on to the next) or a changed cover
+    // starts again from its own (cached at once, else loaded), never the last one's. (produceState kept the old
+    // picture across a new uri, so the mini player stayed on the first song's cover.)
+    val state = remember(uri, px) { mutableStateOf(uri?.let { Artwork.cached(it, px) }) }
+    LaunchedEffect(state) {
+        if (uri != null && state.value == null && Artwork.canLoad(uri)) state.value = withContext(Dispatchers.IO) { Artwork.load(context, uri, px) }
     }
+    val bitmap = state.value
     val image = remember(bitmap) { bitmap?.asImageBitmap() }
     val tint = artTint(uri, radio)
     Box(

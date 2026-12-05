@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.session.MediaController
@@ -23,6 +24,7 @@ import com.agani.syncup.group.GroupLink
 import com.agani.syncup.group.GroupMode
 import com.agani.syncup.group.GroupPhase
 import com.agani.syncup.group.GroupRole
+import com.agani.syncup.music.Lyrics
 import com.agani.syncup.music.Song
 import com.google.android.gms.nearby.connection.BandwidthInfo
 import com.google.android.gms.nearby.connection.Payload
@@ -101,6 +103,8 @@ object Party {
     private const val STATE_QUEUE_BYTES = 18_000
     /** Every so many heartbeats the state carries the queue again (in between: just the timeline). */
     private const val FULL_STATE_EVERY = 6
+    /** A song's lyrics go to the guests in one message: at most this much text (Nearby: 32 KB a message). */
+    private const val LYRICS_BYTES = 24_000
 
     private lateinit var app: Context
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -144,6 +148,12 @@ object Party {
     /** The group is in Music party mode on this phone. */
     val active: Boolean get() = phase != PartyPhase.IDLE
     val current: PartyTrack? get() = queue.firstOrNull { it.id == currentId }
+
+    /**
+     * Songs' lyrics (user, 5 Dec 2026): read from the song file by the phone that has it (the host's own songs, a
+     * guest's added ones) and sent to everyone with the song — the playing one and the next. Track id → lyrics.
+     */
+    val lyrics = mutableStateMapOf<Int, Lyrics>()
     val upNext: List<PartyTrack>
         get() = queue.indexOfFirst { it.id == currentId }.let { i -> if (i < 0) queue.toList() else queue.drop(i + 1) }
 
@@ -154,6 +164,8 @@ object Party {
     private val tracks = ConcurrentHashMap<Int, TrackData>()
     /** Songs that are files on this phone (host's own; a guest's own added ones). */
     private val localUris = ConcurrentHashMap<Int, Uri>()
+    /** Songs on this phone whose files have been read for lyrics (or are being read). */
+    private val lyricsRead: MutableSet<Int> = ConcurrentHashMap.newKeySet()
     private var player: PartySyncPlayer? = null
     private var stateSeq = 0
     /** Host: the music was playing when the group switched away (switching back plays on). */
@@ -173,6 +185,8 @@ object Party {
         val readAt = ConcurrentHashMap<Int, Long>()
         /** Songs this guest added: on its phone already, never sent to it. */
         val own: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        /** Songs whose lyrics this guest has been sent. */
+        val lyricsSent: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         val wake = Channel<Unit>(Channel.CONFLATED)
         var pump: Job? = null
 
@@ -380,6 +394,16 @@ object Party {
                 }
                 if (g.pump == null) g.pump = io.launch { pump(g) }
                 g.wake.trySend(Unit)
+                shareLyrics()
+            }
+            // The lyrics of a song this guest added, from its file.
+            "lyrics" -> {
+                val id = o.optInt("track")
+                if (id !in g.own) return
+                Lyrics.parse(o.optString("text"))?.let {
+                    lyrics[id] = it
+                    shareLyrics()
+                }
             }
             "add" -> {
                 val r = AddRequest(
@@ -463,6 +487,7 @@ object Party {
             else -> broadcastState()
         }
         guests.values.forEach { it.wake.trySend(Unit) }
+        readLyricsAhead()
     }
 
     fun removeFromQueue(trackId: Int) {
@@ -471,7 +496,46 @@ object Party {
         queue.removeAll { it.id == trackId }
         tracks.remove(trackId)?.close()
         localUris.remove(trackId)
+        lyrics.remove(trackId)
+        lyricsRead.remove(trackId)
         broadcastState()
+    }
+
+    /**
+     * Lyrics: the playing song and the next one, when their files are on this phone (only those two — a whole library
+     * can be in the queue), read once each. The host sends them on to the guests; a guest sends its own song's to
+     * the host, which passes them on.
+     */
+    private fun readLyricsAhead() {
+        for (id in keptIds()) {
+            val uri = localUris[id] ?: continue
+            if (!lyricsRead.add(id)) continue
+            io.launch {
+                val l = Lyrics.read(app, uri) ?: return@launch
+                main.post {
+                    if (queue.none { it.id == id } || localUris[id] != uri) return@post
+                    lyrics[id] = l
+                    when (role) {
+                        PartyRole.HOST -> shareLyrics()
+                        PartyRole.GUEST -> sendToHost(PartyWire.msg("lyrics").put("track", id).put("text", l.toText(LYRICS_BYTES)))
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    /** Host → guests: the lyrics of the playing song and the next one, once each (not to the guest whose song it is). */
+    private fun shareLyrics() {
+        if (role != PartyRole.HOST) return
+        val keep = keptIds()
+        for (g in guests.values) {
+            for (id in keep) {
+                val l = lyrics[id] ?: continue
+                if (id in g.own || !g.lyricsSent.add(id)) continue
+                sendTo(listOf(g.endpointId), PartyWire.msg("lyrics").put("track", id).put("text", l.toText(LYRICS_BYTES)))
+            }
+        }
     }
 
     // ------------------------------------------------------------------ host controls
@@ -485,6 +549,8 @@ object Party {
         startAudio()
         guests.values.forEach { it.wake.trySend(Unit) }
         GroupLink.setTitle(current?.title.orEmpty())
+        readLyricsAhead()
+        shareLyrics()
     }
 
     fun togglePause() {
@@ -715,7 +781,9 @@ object Party {
                 tracks.put(id, TrackData.local(app, uri, track.size))?.close()
                 notice = "“${track.title}” is in the queue."
                 io.launch { upload(id, uri, track.size) }
+                readLyricsAhead()
             }
+            "lyrics" -> Lyrics.parse(o.optString("text"))?.let { lyrics[o.optInt("track")] = it }
             "addno" -> {
                 val (_, track) = myAdds.remove(o.optInt("req")) ?: return
                 notice = "$hostName didn't add “${track.title}”."
@@ -756,6 +824,12 @@ object Party {
             tracks.remove(id)?.close()
             if (id !in queued) localUris.remove(id)
         }
+        // Lyrics of songs gone from the queue go too; this phone's own added songs are read when their turn comes.
+        if (o.has("queue")) {
+            lyrics.keys.filter { it !in queued }.forEach { lyrics.remove(it) }
+            lyricsRead.retainAll(queued)
+        }
+        readLyricsAhead()
         playerListener?.invoke()
     }
 
@@ -856,6 +930,8 @@ object Party {
         tracks.values.forEach { it.close() }
         tracks.clear()
         localUris.clear()
+        lyrics.clear()
+        lyricsRead.clear()
         myAdds.clear()
         uploadInFlight.clear()
         queue.clear()

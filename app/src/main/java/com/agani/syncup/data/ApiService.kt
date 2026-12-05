@@ -114,6 +114,14 @@ interface ApiService {
     @GET("radio/channels")
     suspend fun radioChannels(): RadioChannelsResponse
 
+    /** SyncUp's own songs (Music → Online), for everyone, signed in or not; newest first. */
+    @GET("songs")
+    suspend fun ownSongs(): OwnSongsResponse
+
+    /** Own songs' plays heard on this phone (kept until sent; see music/SongPlays.kt). No account, no phone ID. */
+    @POST("songs/played")
+    suspend fun songsPlayed(@Body body: SongPlaysRequest): SongPlaysResponse
+
     /** Register this device's FCM token for push. */
     @POST("devices/register")
     suspend fun deviceRegister(

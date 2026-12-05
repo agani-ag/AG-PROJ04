@@ -69,6 +69,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFolderUpload
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
@@ -121,6 +122,9 @@ import com.agani.syncup.browser.ui.BarIcon
 import com.agani.syncup.browser.ui.EmptyState
 import com.agani.syncup.downloads.DownloadRequest
 import com.agani.syncup.downloads.Downloads
+import com.agani.syncup.music.LocalPlayer
+import com.agani.syncup.music.MiniPlayerDock
+import com.agani.syncup.music.SONG_ID
 import com.agani.syncup.music.ToolTint
 import com.agani.syncup.music.ToolTopBar
 import com.agani.syncup.music.cardSlice
@@ -133,6 +137,8 @@ import com.agani.syncup.ui.theme.ModalBottomSheet
 import com.agani.syncup.ui.theme.swipeTabs
 import com.agani.syncup.ui.theme.PillTabs
 import com.agani.syncup.video.VideoPlayerActivity
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.launch
 
 /**
@@ -146,6 +152,7 @@ fun CloudinaryScreen(onBack: () -> Unit, myFiles: Boolean, sharedFiles: Boolean)
     // My files (Cloudinary, when the admin switched it on) and Shared (stations' folders, while Live stations are
     // on — they were Radio's Files tab). Both: two tabs, swipe between them. One: just that one.
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(if (myFiles) 0 else 1) }
     val both = myFiles && sharedFiles
     val tabs: (@Composable () -> Unit)? = if (both) {
@@ -181,7 +188,20 @@ fun CloudinaryScreen(onBack: () -> Unit, myFiles: Boolean, sharedFiles: Boolean)
         }
         com.agani.syncup.music.StationFilesPane(
             header = {
-                ToolTopBar("Cloud", onBack, subtitle = "Shared by stations") { TransfersBell() }
+                // Refresh (user, 5 Dec 2026: on every Cloud screen): the stations sharing files, looked at now.
+                var refreshing by remember { mutableStateOf(false) }
+                ToolTopBar("Cloud", onBack, subtitle = "Shared by stations") {
+                    TransfersBell()
+                    if (refreshing) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    } else BarIcon(Icons.Rounded.Refresh, "Refresh") {
+                        refreshing = true
+                        scope.launch {
+                            runCatching { Stations.refresh(force = true) }
+                            refreshing = false
+                        }
+                    }
+                }
                 tabs?.invoke()
             },
             contentModifier = swipe,
@@ -211,6 +231,7 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val player = LocalPlayer.current
 
     var source by remember { mutableStateOf<CloudSource?>(null) }
     var access by remember { mutableStateOf<CloudAccess?>(null) }
@@ -231,6 +252,7 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
     var showAdd by remember { mutableStateOf(false) }
     var newFolder by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<CloudItem?>(null) }
+    var replacing by remember { mutableStateOf<CloudItem?>(null) } // the file a Replace is picking a new one for
     var deleting by remember { mutableStateOf<CloudItem?>(null) }
     var folderMenu by remember { mutableStateOf<CloudFolderItem?>(null) }
     var deletingFolder by remember { mutableStateOf<CloudFolderItem?>(null) }
@@ -308,6 +330,11 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
     fun leave() {
         if (!goUp()) onBack()
     }
+    /** Refresh (user, 5 Dec 2026: every Cloud screen, so a changed name shows): this folder, read fresh. */
+    fun refresh() {
+        src?.forget()
+        reload++
+    }
     BackHandler(enabled = viewer == null) { leave() }
     BackHandler(enabled = viewer == null && selected.isNotEmpty()) { selected = emptySet() }
 
@@ -320,6 +347,17 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
         val s = src
         val p = here
         if (uris.isNotEmpty() && s != null && p != null) CloudUploads.add(s, p, uris.map { UploadSource.of(context, it) })
+    }
+
+    // Replace: a new file over one in Cloud — the same name and link; a picture for a picture, and so on.
+    val pickReplacement = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val f = replacing
+        replacing = null
+        val s = src
+        val p = here
+        if (uri == null || f == null || s == null || p == null) return@rememberLauncherForActivityResult
+        val file = UploadSource.of(context, uri)
+        if (!sameKind(f, file)) toast(otherKind(f).message.orEmpty()) else CloudUploads.replace(s, p, f, file)
     }
 
     // A whole folder from this phone, with the folders inside (Android's folder picker: no storage permission).
@@ -384,6 +422,14 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
         }
     }
 
+    // Sound files play in the Music player (user, 5 Dec 2026: an MP3 here opened in the video player): this view's
+    // sound files from the one tapped on, like Shared's station files.
+    fun playAudio(f: CloudItem) {
+        val p = player ?: return
+        val audio = shown?.files?.filter { it.isAudio }.orEmpty().ifEmpty { listOf(f) }
+        p.playStationSongs(audio.map { it.toMediaItem() }, audio.indexOf(f).coerceAtLeast(0))
+    }
+
     val rootLabel = if (src?.everything == true) "Cloud" else "My folder"
     val title = when {
         here == null || src == null -> "Cloud"
@@ -424,7 +470,7 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                     }
                     // Storage details in a pop-up (user, 26 Nov 2026: not always on the page).
                     BarIcon(Icons.Rounded.DataUsage, "Storage") { showStorage = true }
-                    BarIcon(Icons.Rounded.Refresh, "Refresh") { reload++ }
+                    BarIcon(Icons.Rounded.Refresh, "Refresh") { refresh() }
                 }
             }
             tabs?.invoke()
@@ -449,14 +495,14 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                 }
             }
 
-            Box(Modifier.fillMaxSize().then(swipe)) { when {
+            Box(Modifier.weight(1f).fillMaxWidth().then(swipe)) { when {
                 openError != null -> EmptyState(
                     Icons.Rounded.CloudOff, "Can't open Cloud", openError,
                     action = "Try again", onAction = { opening++ },
                 )
                 listError != null && page == null -> EmptyState(
                     Icons.Rounded.ErrorOutline, "Can't open this folder", listError,
-                    action = "Try again", onAction = { reload++ },
+                    action = "Try again", onAction = { refresh() },
                 )
                 shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> LazyVerticalGrid(
@@ -525,7 +571,8 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                                         val images = shown.files.filter { it.isImage }
                                         viewer = images to images.indexOf(f).coerceAtLeast(0)
                                     }
-                                    f.isVideo || f.isAudio -> context.startActivity(VideoPlayerActivity.intent(context, f.url, f.name, "Cloud"))
+                                    f.isAudio -> playAudio(f)
+                                    f.isVideo -> context.startActivity(VideoPlayerActivity.intent(context, f.url, f.name, "Cloud"))
                                     else -> sheetFile = f
                                 }
                             },
@@ -537,6 +584,8 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                     }
                 }
             } }
+            // Sound files play in the Music player: its mini player here, Now playing above it.
+            MiniPlayerDock()
         }
 
         // Only once the folder is open: nothing can be added where it couldn't open.
@@ -555,7 +604,9 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
             FloatingActionButton(
                 onClick = { showAdd = true },
                 containerColor = cs.primary, contentColor = cs.onPrimary,
-                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
+                // Above the mini player while something plays.
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp)
+                    .padding(bottom = if (player?.item != null) 76.dp else 0.dp),
             ) { Icon(Icons.Rounded.Add, "Upload or new folder") }
         }
         working?.let { msg ->
@@ -637,7 +688,11 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                         val images = shown?.files?.filter { it.isImage }.orEmpty().ifEmpty { listOf(f) }
                         viewer = images to images.indexOf(f).coerceAtLeast(0)
                     }
-                    f.isVideo || f.isAudio -> SheetRow(Icons.Rounded.PlayArrow, "Play", null) {
+                    f.isAudio -> SheetRow(Icons.Rounded.PlayArrow, "Play", "In the Music player") {
+                        sheetFile = null
+                        playAudio(f)
+                    }
+                    f.isVideo -> SheetRow(Icons.Rounded.PlayArrow, "Play", null) {
                         sheetFile = null
                         context.startActivity(VideoPlayerActivity.intent(context, f.url, f.name, "Cloud"))
                     }
@@ -674,6 +729,17 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                     SheetRow(Icons.Rounded.Edit, "Rename", null) {
                         sheetFile = null
                         renaming = f
+                    }
+                    SheetRow(Icons.Rounded.FindReplace, "Replace", "A new file in its place: same name and link") {
+                        sheetFile = null
+                        replacing = f
+                        pickReplacement.launch(
+                            when (f.resourceType) {
+                                "image" -> arrayOf("image/*")
+                                "video" -> arrayOf("video/*", "audio/*")
+                                else -> arrayOf("*/*")
+                            },
+                        )
                     }
                     SheetRow(Icons.Rounded.Delete, "Delete", null, danger = true) {
                         sheetFile = null
@@ -792,10 +858,26 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
         )
     }
 
+    // The open photos follow the folder when it's read again (Refresh, a push, the 15 s check): a new name or a
+    // replaced picture shows in place, where the viewer is.
+    LaunchedEffect(shown) {
+        val (open, at) = viewer ?: return@LaunchedEffect
+        val now = shown?.files?.filter { it.isImage } ?: return@LaunchedEffect
+        val updated = open.map { now.sameAs(it) ?: it }
+        if (updated != open) viewer = updated to at
+    }
     viewer?.let { (images, start) ->
-        PhotoViewer(images, start, onClose = { viewer = null }, onMore = { sheetFile = it; viewer = null })
+        PhotoViewer(
+            images, start, refreshing = loading, onRefresh = { refresh() },
+            onClose = { viewer = null }, onMore = { sheetFile = it; viewer = null },
+        )
     }
 }
+
+/** [f] in a folder read again: by its id, else (renamed: Cloudinary gives it a new id) by its kind, size and upload time. */
+private fun List<CloudItem>.sameAs(f: CloudItem): CloudItem? =
+    firstOrNull { it.key == f.key }
+        ?: firstOrNull { it.resourceType == f.resourceType && it.bytes == f.bytes && f.createdMs > 0 && it.createdMs == f.createdMs }
 
 // =============================================================================================== parts
 @Composable
@@ -1137,7 +1219,14 @@ private fun NameDialog(title: String, label: String, initial: String, confirm: S
 /** Photos full screen: swipe between them, pinch to zoom. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhotoViewer(images: List<CloudItem>, start: Int, onClose: () -> Unit, onMore: (CloudItem) -> Unit) {
+private fun PhotoViewer(
+    images: List<CloudItem>,
+    start: Int,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    onClose: () -> Unit,
+    onMore: (CloudItem) -> Unit,
+) {
     val pager = rememberPagerState(initialPage = start.coerceIn(0, (images.size - 1).coerceAtLeast(0))) { images.size }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -1163,6 +1252,9 @@ private fun PhotoViewer(images: List<CloudItem>, start: Int, onClose: () -> Unit
                 val cur = images.getOrNull(pager.currentPage)
                 Text(cur?.name.orEmpty(), color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 4.dp))
                 if (images.size > 1) Text("${pager.currentPage + 1} / ${images.size}", color = Color.White.copy(alpha = .8f), fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
+                if (refreshing) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                } else BarIcon(Icons.Rounded.Refresh, "Refresh", tint = Color.White, onClick = onRefresh)
                 if (cur != null) BarIcon(Icons.Rounded.MoreVert, "More", tint = Color.White) { onMore(cur) }
             }
         }
@@ -1189,6 +1281,21 @@ private fun ButtonText(icon: ImageVector, text: String) {
     Spacer(Modifier.width(6.dp))
     Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
+
+/** A Cloud sound file for the Music player: a song (waves, lyrics in the file, lock screen), named by its file. */
+private fun CloudItem.toMediaItem(): MediaItem = MediaItem.Builder()
+    .setMediaId(SONG_ID + "cloud:" + resourceType + "/" + publicId)
+    .setUri(url)
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(name.substringBeforeLast('.').ifBlank { name })
+            .setArtist("Cloud")
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .build(),
+    )
+    .build()
 
 private fun download(context: Context, f: CloudItem) {
     runCatching {

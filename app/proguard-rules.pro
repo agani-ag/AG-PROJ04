@@ -48,3 +48,6 @@
 -keep class com.agani.syncup.live.LiveTicketDto { *; }
 # ---- People (Settings → People): its server answers are read with Gson — keep the DTOs whole. ----
 -keep class com.agani.syncup.people.** { *; }
+# Own Songs' play reports waiting to be sent (music/SongPlays.kt) are saved with Gson: field names must stay the same
+# across releases, or an update would lose the plays heard offline.
+-keep class com.agani.syncup.music.SongPlays$Kept { *; }
