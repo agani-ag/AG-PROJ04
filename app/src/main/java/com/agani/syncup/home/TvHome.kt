@@ -141,7 +141,7 @@ fun TvHome(
             TvRound(onNotifications, "Notifications", "bell") { Icon(Icons.Outlined.Notifications, null, tint = cs.onSurface, modifier = Modifier.size(24.dp)) }
             Spacer(Modifier.width(12.dp))
             TvRound(onSettings, "Settings and account", "picture", background = if (signedIn) cs.primary else cs.surfaceContainerHigh) {
-                val initial = userName?.trim()?.take(1)?.uppercase()?.takeIf { signedIn && it.isNotBlank() }
+                val initial = userName?.takeIf { signedIn && it.isNotBlank() }?.let { com.agani.syncup.ui.initials(it) }
                 if (initial != null) Text(initial, color = cs.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Medium)
                 else Icon(Icons.Rounded.Person, null, tint = cs.onSurfaceVariant)
             }

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -55,6 +56,8 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Gif
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
@@ -166,16 +169,17 @@ fun showGroupNotice(context: Context, n: PesuNotice) {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     val shown = NotificationCompat.Builder(context, channel)
-        .setSmallIcon(R.drawable.ic_sync)
+        .setSmallIcon(R.drawable.ic_notify_talk)
         .setContentTitle(n.title)
         .setContentText(n.text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-        .setNumber(n.count)
+        .setNumber(if (n.reaction) 0 else n.count)
+        .setSilent(n.reaction)  // a reaction is quiet
         .setAutoCancel(true)
         .setContentIntent(open)
         .build()
-    runCatching { mgr.notify(GROUP_TAG, n.chatId.toInt(), shown) }
+    runCatching { mgr.notify(if (n.reaction) com.agani.syncup.push.ChatNotices.GROUP_REACT_TAG else GROUP_TAG, n.chatId.toInt(), shown) }
 }
 
 /** The group chat was seen (here, or read on another phone): its notification goes. */
@@ -231,7 +235,49 @@ class PesuGroupThread(private val context: Context, val groupId: Long, start: Pe
     /** Mine (from [me], also for a live copy) and folded when it's from someone I blocked. */
     private fun fix(m: PesuMessageDto): PesuMessageDto {
         val mine = if (me != 0L) m.from?.account == me else m.mine
-        return m.copy(mine = mine, blocked = !mine && (m.blocked || (m.from?.code.orEmpty().let { it.isNotEmpty() && it in blockedCodes })))
+        // A live copy's quote was worked out for its sender: whose it is, for me.
+        val quote = m.reply?.let { q -> if (q.gone == null && myCode.isNotEmpty()) q.copy(mine = q.code == myCode) else q }
+        return m.copy(mine = mine, reply = quote, blocked = !mine && (m.blocked || (m.from?.code.orEmpty().let { it.isNotEmpty() && it in blockedCodes })))
+    }
+
+    /** My Talk ID in this group (reactions list Talk IDs). */
+    val myCode: String get() = members.firstOrNull { it.me }?.code ?: Pesu.me?.code.orEmpty()
+
+    /** Jumped to an old message (a quote, a search result): the page from it to the newest replaced what was here. */
+    suspend fun jumpTo(id: Long): Boolean {
+        if (messages.any { it.id == id }) return true
+        return runCatching {
+            groupGson.fromJson(groupGet(context, "pesu/groups/$groupId", mapOf("from_id" to id.toString())), PesuGroupThreadResponse::class.java)
+        }.map { d ->
+            messages.clear()
+            add(d.messages.orEmpty())
+            d.messages.orEmpty().maxOfOrNull { it.id }?.let { fetchedUpto = maxOf(fetchedUpto, it) }
+            hasMore = d.hasMore
+            messages.any { it.id == id }
+        }.getOrDefault(false)
+    }
+
+    /** Search inside this group chat: the matching messages' ids, newest first. */
+    suspend fun search(q: String): Result<List<Long>> = runCatching {
+        groupGet(context, "pesu/groups/$groupId/search", mapOf("q" to q.trim())).getAsJsonArray("ids")?.map { it.asLong }.orEmpty()
+    }
+
+    /** My reaction: [emoji] (the same again takes it away). Shown at once; an error to show, or null. */
+    suspend fun react(m: PesuMessageDto, emoji: String): String? {
+        val before = m.reactions.orEmpty()
+        onReacted(m.id, withMyReaction(before, myCode, emoji))
+        return runCatching {
+            onReacted(m.id, reactionsOf(groupPost(context, "pesu/groups/$groupId/messages/${m.id}/react", JsonObject().apply { addProperty("emoji", emoji) })))
+            null
+        }.getOrElse { e ->
+            onReacted(m.id, before)
+            e.message ?: "Couldn't react."
+        }
+    }
+
+    fun onReacted(id: Long, reactions: List<PesuReactionDto>) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i >= 0) messages[i] = messages[i].copy(reactions = reactions)
     }
 
     private fun add(list: List<PesuMessageDto>) {
@@ -339,11 +385,12 @@ class PesuGroupThread(private val context: Context, val groupId: Long, start: Pe
     }.getOrElse { it.message ?: "Couldn't send it." }
 
     /** My message, shown at once (a clock until the server has it); then [deliver] it. */
-    fun queue(text: String): PesuThread.Pending = PesuThread.Pending(nextKey++, text.trim(), System.currentTimeMillis()).also { pending += it }
+    fun queue(text: String, replyTo: PesuMessageDto? = null): PesuThread.Pending =
+        PesuThread.Pending(nextKey++, text.trim(), System.currentTimeMillis(), replyTo = replyTo).also { pending += it }
 
     suspend fun deliver(p: PesuThread.Pending): String? {
         Pesu.groupTypedAgain(groupId)
-        val err = post(JsonObject().apply { addProperty("text", p.text) })
+        val err = post(JsonObject().apply { addProperty("text", p.text); p.replyTo?.let { addProperty("reply_to", it.id) } })
         val i = pending.indexOfFirst { it.key == p.key }
         if (i >= 0) { if (err != null) pending[i] = p.copy(failed = true) else pending.removeAt(i) }
         return err
@@ -358,11 +405,13 @@ class PesuGroupThread(private val context: Context, val groupId: Long, start: Pe
     }
 
     /** A photo, video, audio file, file or voice note ([file]), uploaded then sent with [caption]. */
-    suspend fun sendMedia(kind: String, uri: Uri?, file: File?, caption: String): String? {
-        uploadWhat = uploadWord(kind)
+    suspend fun sendMedia(kind: String, uri: Uri?, file: File?, caption: String, replyTo: PesuMessageDto? = null, gif: Boolean = false): String? {
+        uploadWhat = if (gif) "GIF" else uploadWord(kind)
         uploading = 0f
         try {
-            return post(uploadTalkMedia(context, kind, uri, file, caption) { uploading = it })
+            val body = uploadTalkMedia(context, kind, uri, file, caption, gif) { uploading = it }
+            replyTo?.let { body.addProperty("reply_to", it.id) }
+            return post(body)
         } catch (e: PesuException) {
             return e.message
         } catch (e: CloudException) {
@@ -427,10 +476,13 @@ private fun senderColor(account: Long): Color = SENDER[(account % SENDER.size).t
 
 /** A person's letter on their colour (People names, not Talk IDs). */
 @Composable
-private fun MemberAvatar(name: String, account: Long, size: Int = 36) {
+private fun MemberAvatar(name: String, account: Long, size: Int = 36, code: String = "") {
     val t = SENDER[(account % SENDER.size).toInt().let { if (it < 0) it + SENDER.size else it }]
-    Box(Modifier.size(size.dp).clip(CircleShape).background(t.tile), contentAlignment = Alignment.Center) {
-        Text(name.trim().take(1).uppercase().ifBlank { "?" }, color = t.icon, fontWeight = FontWeight.SemiBold, fontSize = (size * .42f).sp)
+    Box {
+        Box(Modifier.size(size.dp).clip(CircleShape).background(t.tile), contentAlignment = Alignment.Center) {
+            Text(com.agani.syncup.ui.initials(name), color = t.icon, fontWeight = FontWeight.SemiBold, fontSize = (size * .42f).sp)
+        }
+        if (code.isNotBlank() && TalkPresence.online[code] == true) com.agani.syncup.ui.OnlineDot(Modifier.align(Alignment.BottomEnd), size = 11)
     }
 }
 
@@ -556,8 +608,12 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
     val scope = rememberCoroutineScope()
     var draft by rememberSaveable { mutableStateOf("") }
     var viewing by remember { mutableStateOf<String?>(null) }
+    var viewingMsg by remember { mutableStateOf<PesuMessageDto?>(null) }  // the message it's in (Forward from the viewer)
     var menu by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
+    var gifFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
+    
+    var locating by remember { mutableStateOf(false) }
     var membersOpen by remember { mutableStateOf(false) }
     var reportingChat by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf<PesuMessageDto?>(null) }
@@ -569,7 +625,19 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
     var editing by remember { mutableStateOf<PesuMessageDto?>(null) }
     var deleting by remember { mutableStateOf<PesuMessageDto?>(null) }
     val opened = remember { mutableStateListOf<Long>() }  // blocked messages shown anyway ("Show")
+    var replyTo by remember { mutableStateOf<PesuMessageDto?>(null) }
+    var picking by remember { mutableStateOf<PesuMessageDto?>(null) }
+    var whoFor by remember { mutableStateOf<Long?>(null) }
+    var forwarding by remember { mutableStateOf<PesuMessageDto?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var found by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var foundAt by remember { mutableStateOf(0) }
+    var looking by remember { mutableStateOf(false) }
+    var flashId by remember { mutableStateOf<Long?>(null) }
+    var jumpToLater by remember { mutableStateOf<Long?>(null) }
     fun toast(msg: String?) { msg?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
+    fun nameOf(code: String): String = thread.members.firstOrNull { it.code == code }?.name?.takeIf { it.isNotBlank() } ?: "Someone"
     fun messagePrivately(m: PesuGroupMemberDto) {
         if (m.code.isBlank()) return
         scope.launch {
@@ -579,7 +647,9 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
 
     // Seen here only while it's in front (in the background, new messages still notify).
     val inFront = rememberInFront()
-    LaunchedEffect(thread.messages.size, inFront) { if (inFront) clearGroupNotice(context, thread.groupId) }
+    LaunchedEffect(thread.messages.size, inFront) {
+        if (inFront) { clearGroupNotice(context, thread.groupId); com.agani.syncup.push.ChatNotices.clearReacted(context, thread.groupId, group = true) }
+    }
     LaunchedEffect(inFront) { Pesu.showingGroup = if (inFront) thread.groupId else 0L }
     DisposableEffect(thread.groupId) {
         Pesu.openGroupThread = thread
@@ -621,15 +691,53 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
             .collect { (last, total) -> if (last != null && total > 0 && last >= total - 2 && thread.hasMore) thread.loadOlder() }
     }
 
-    fun sendMedia(kind: String, uri: Uri?, file: File?) {
-        val caption = if (kind == "audio") "" else draft
-        if (kind != "audio") draft = ""
-        scope.launch { thread.sendMedia(kind, uri, file, caption)?.let { toast(it); if (draft.isEmpty()) draft = caption } }
+    // Go to a message (a quote, a search result): fetched from it when it isn't here, scrolled to, and it flashes.
+    fun jumpTo(id: Long) {
+        scope.launch {
+            if (!thread.jumpTo(id)) { toast("That message isn't there any more."); return@launch }
+            val i = thread.messages.indexOfFirst { it.id == id }
+            if (i < 0) return@launch
+            val index = thread.pending.size + (thread.messages.lastIndex - i) + (if (theyType) 1 else 0)
+            runCatching { list.scrollToItem(index, -200) }
+            flashId = null
+            delay(50)
+            flashId = id
+        }
+    }
+    LaunchedEffect(thread.loaded) {
+        val j = Pesu.pendingJump
+        if (thread.loaded && j != null && j.first == "group:${thread.groupId}") { Pesu.pendingJump = null; jumpToLater = j.second }
+    }
+    LaunchedEffect(jumpToLater) { jumpToLater?.let { jumpToLater = null; jumpTo(it) } }
+    LaunchedEffect(query, searching) {
+        if (!searching) return@LaunchedEffect
+        val q = query.trim()
+        if (q.length < 2) { found = emptyList(); return@LaunchedEffect }
+        delay(400)
+        looking = true
+        thread.search(q).onSuccess { ids ->
+            found = ids
+            foundAt = 0
+            ids.firstOrNull()?.let { jumpTo(it) }
+        }.onFailure { toast(it.message) }
+        looking = false
+    }
+
+    fun sendMedia(kind: String, uri: Uri?, file: File?, gif: Boolean = false) {
+        // Words typed go with any attachment; a voice note (recorded [file]) is sent on its own.
+        val voice = kind == "audio" && file != null
+        val caption = if (voice) "" else draft
+        if (!voice) draft = ""
+        val answering = replyTo
+        replyTo = null
+        scope.launch { thread.sendMedia(kind, uri, file, caption, answering, gif)?.let { toast(it); if (draft.isEmpty()) draft = caption } }
     }
     val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val mime = context.contentResolver.getType(uri).orEmpty()
-            sendMedia(if (mime.startsWith("video/")) "video" else "image", uri, null)
+            // A GIF stays moving: it goes as a GIF (stored as MP4), not squeezed into a still photo.
+            if (mime == "image/gif") sendMedia("image", uri, null, gif = true)
+            else sendMedia(if (mime.startsWith("video/")) "video" else "image", uri, null)
         }
     }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendMedia("audio", uri, null) }
@@ -655,10 +763,16 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
             thread.members.isEmpty() -> g?.let { "${it.onTalk} on Talk" }
             else -> "$onTalk on Talk" + if (off > 0) " · $off ${if (off == 1) "isn't" else "aren't"}" else ""
         }
-        ChatTopBar(
+        if (searching) com.agani.syncup.ui.ChatSearchBar(
+            query = query, onQuery = { query = it }, at = foundAt, count = found.size, searching = looking,
+            onOlder = { if (foundAt < found.size - 1) { foundAt++; jumpTo(found[foundAt]) } },
+            onNewer = { if (foundAt > 0) { foundAt--; jumpTo(found[foundAt]) } },
+            onClose = { searching = false; query = ""; found = emptyList() },
+        ) else ChatTopBar(
             title = groupName, subtitle = subtitle, highlight = theyType, onBack = onBack,
             avatar = { Box(Modifier.clip(RoundedCornerShape(14.dp)).clickable { membersOpen = true }) { GroupTile(g?.icon, g?.colour, 40) } },
         ) {
+            BarIcon(Icons.Rounded.Search, "Search this chat") { searching = true }
             BarIcon(Icons.Rounded.Groups, "Members") { membersOpen = true }
             Box {
                 BarIcon(Icons.Rounded.MoreVert, "More") { menu = true }
@@ -693,6 +807,7 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                             val m = r.msg
                             val pd = r.pending
                             val md = m?.media?.takeIf { it.url.isNotBlank() }
+                            val place = if (md == null) TalkLocation.parse(m?.text ?: pd?.text) else null  // 📍 a location message
                             val first = older == null || !sameSenderRun(older, r) || !chatSameDay(older.atMs, r.atMs)
                             val last = newer == null || !sameSenderRun(newer, r)
                             Column(Modifier.animateItem()) {
@@ -705,7 +820,7 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                                         modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp))
                                     val others = thread.othersOnTalk
                                     ChatBubble(
-                                        text = m?.text ?: pd?.text.orEmpty(),
+                                        text = place?.caption ?: (m?.text ?: pd?.text.orEmpty()),
                                         mine = r.mine,
                                         time = chatTime(r.atMs),
                                         firstOfRun = first,
@@ -719,11 +834,31 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                                         edited = m?.edited == true,
                                         onLongPress = if (m != null) { { acting = m } } else null,
                                         modifier = if (name != null) Modifier.pullUp(8.dp) else Modifier,
-                                        media = { fg ->
-                                            if (md != null) TalkMedia(md, fg, onPicture = { viewing = it }, onVideo = { url ->
-                                                runCatching { context.startActivity(VideoPlayerActivity.intent(context, url, "Talk video", VideoPlayerActivity.OPENED_FROM_APP)) }
-                                            })
+                                        quote = (m?.reply ?: pd?.replyTo?.let { quoteOf(it) })?.let { q ->
+                                            { fg ->
+                                                com.agani.syncup.ui.ReplyQuote(
+                                                    who = if (q.mine || (q.code.isNotEmpty() && q.code == thread.myCode)) "You" else q.name.ifBlank { nameOf(q.code) },
+                                                    line = quoteLine(q), thumb = quoteThumb(q), gone = q.gone,
+                                                    fg = fg, accent = if (r.mine) fg else cs.primary, onClick = { jumpTo(q.id) },
+                                                )
+                                            }
                                         },
+                                        reactions = m?.reactions.orEmpty().map { com.agani.syncup.ui.ReactionChip(it.emoji, it.who.size, thread.myCode in it.who) },
+                                        onReactions = { whoFor = m?.id },
+                                        onSwipeReply = if (m != null) { { replyTo = m } } else null,
+                                        highlight = m != null && m.id == flashId,
+                                        marked = if (searching) query else null,
+                                        onLink = { com.agani.syncup.ui.openInSyncUp(context, it) },
+                                        below = { fg ->
+                                            if (m != null && md == null && place == null) com.agani.syncup.ui.LinkCard(m.text, fg, onOpen = { com.agani.syncup.ui.openInSyncUp(context, it) },
+                                                onPicture = { viewing = it; viewingMsg = m }, onVideo = { url -> playVideo(context, url) })
+                                        },
+                                        media = { fg ->
+                                            if (place != null) LocationCard(place.lat, place.lng, fg, r.mine, onLongPress = if (m != null) { { acting = m } } else null)
+                                            else if (md != null) TalkMedia(md, fg, onPicture = { viewing = it; viewingMsg = m }, onVideo = { url -> playVideo(context, url) },
+                                            onLongPress = if (m != null) { { acting = m } } else null)
+                                        },
+                                        tint = mediaTint(md),
                                     )
                                 }
                                 if (m != null && m.id == lastMine) {
@@ -785,7 +920,8 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                         scope.launch { toast(thread.edit(changing, text)) }
                     } else if (text.isNotEmpty()) {
                         draft = ""
-                        val queued = thread.queue(text)
+                        val queued = thread.queue(text, replyTo)
+                        replyTo = null
                         scope.launch { thread.deliver(queued)?.let { toast(it) } }
                         scope.launch { list.animateScrollToItem(0) }
                     }
@@ -793,6 +929,9 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                 placeholder = "Message $groupName",
                 editing = editing != null,
                 onCancelEdit = { editing = null; draft = "" },
+                replyTitle = replyTo?.let { if (it.mine) "Replying to yourself" else "Replying to ${it.from?.name?.ifBlank { null } ?: "them"}" },
+                replyLine = replyTo?.let { Pesu.preview(it) }.orEmpty(),
+                onCancelReply = { replyTo = null },
                 enabled = thread.loaded,
                 emptyIcon = Icons.Rounded.Mic, emptyLabel = "Record a voice note", onEmpty = { startRecording() },
                 leading = {
@@ -805,11 +944,19 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                             DropdownMenuItem(text = { Text("Video") }, leadingIcon = { Icon(Icons.Rounded.Videocam, null) }, onClick = {
                                 attach = false; pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                             })
+                            // GIF (user, 11 Dec 2026): Giphy / Tenor on a screen of its own (not a browser tab) — tap a GIF to send it here.
+                            DropdownMenuItem(text = { Text("GIF") }, leadingIcon = { Icon(Icons.Rounded.Gif, null) }, onClick = {
+                                attach = false; gifFor = com.agani.syncup.pesu.TalkTarget(group = thread.groupId, title = groupName)
+                            })
                             DropdownMenuItem(text = { Text("Audio file") }, leadingIcon = { Icon(Icons.Rounded.AudioFile, null) }, onClick = {
                                 attach = false; pickAudio.launch("audio/*")
                             })
                             DropdownMenuItem(text = { Text("Any file") }, leadingIcon = { Icon(Icons.Rounded.AttachFile, null) }, onClick = {
                                 attach = false; pickFile.launch("*/*")
+                            })
+                            // Location (user, 11 Dec 2026): for now, where I am right now — the coordinates, once.
+                            DropdownMenuItem(text = { Text("Location") }, leadingIcon = { Icon(Icons.Rounded.LocationOn, null) }, onClick = {
+                                attach = false; locating = true
                             })
                         }
                     }
@@ -822,13 +969,41 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
         onMute = { on -> scope.launch { toast(thread.mute(on)) } })
     acting?.let { m ->
         val sender = thread.members.firstOrNull { it.account == m.from?.account }
-        GroupMessageActions(
-            m = m, groupName = groupName, owner = g?.owner == true,
-            privateName = sender?.takeIf { !m.mine && it.onTalk && it.code.isNotBlank() }?.name?.ifBlank { null },
-            onEdit = { editing = m; draft = m.text }, onDelete = { deleting = m },
-            onPrivate = { sender?.let { messagePrivately(it) } }, onReport = { reporting = m }, onDismiss = { acting = null },
+        val privateName = sender?.takeIf { !m.mine && it.onTalk && it.code.isNotBlank() }?.name?.ifBlank { null }
+        com.agani.syncup.ui.MessageMenu(
+            text = m.text,
+            myEmoji = m.reactions?.firstOrNull { thread.myCode in it.who }?.emoji,
+            onReact = { e -> scope.launch { toast(thread.react(m, e)) } },
+            onMoreEmoji = { picking = m },
+            onReply = { replyTo = m; editing = null },
+            onForward = { forwarding = m },
+            onEdit = if (m.mine && m.text.isNotBlank()) { { editing = m; replyTo = null; draft = m.text } } else null,
+            extra = privateName?.let { "Message $it privately" to Icons.AutoMirrored.Rounded.Chat },
+            onExtra = { sender?.let { messagePrivately(it) } },
+            onDelete = if (m.mine || g?.owner == true) { { deleting = m } } else null,  // anyone's, as the group's Owner
+            onReport = if (!m.mine) { { reporting = m } } else null,
+            onDismiss = { acting = null },
         )
     }
+    picking?.let { m -> com.agani.syncup.ui.EmojiPickerSheet(onPick = { e -> scope.launch { toast(thread.react(m, e)) } }, onDismiss = { picking = null }) }
+    whoFor?.let { id ->
+        val m = thread.messages.firstOrNull { it.id == id }
+        if (m == null || m.reactions.isNullOrEmpty()) whoFor = null
+        else com.agani.syncup.ui.WhoReactedSheet(
+            rows = m.reactions.flatMap { r -> r.who.map { code -> com.agani.syncup.ui.WhoReacted(r.emoji, nameOf(code), code == thread.myCode) } },
+            onRemoveMine = { m.reactions.firstOrNull { thread.myCode in it.who }?.let { r -> scope.launch { toast(thread.react(m, r.emoji)) } } },
+            onDismiss = { whoFor = null },
+        )
+    }
+    // The words typed (and the reply being written) go with the GIF (user, 11 Dec 2026).
+    gifFor?.let { t -> GifPickScreen(t, onClose = { gifFor = null }, caption = draft, replyTo = replyTo?.id, onSent = { draft = ""; replyTo = null }) }
+    if (locating) LocationSendSheet(groupName, caption = draft, onSend = { t ->
+        val queued = thread.queue(t, replyTo)
+        replyTo = null
+        draft = ""
+        scope.launch { thread.deliver(queued)?.let { toast(it) } }
+    }, onDismiss = { locating = false })
+    forwarding?.let { m -> ForwardSheet(m, fromChat = null, fromGroup = thread.groupId, onDismiss = { forwarding = null }) }
     deleting?.let { m ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -852,7 +1027,14 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
         reportingChat = false
         scope.launch { toast(thread.report(null, reason, note, false) ?: "Thanks for telling us. We'll look at this chat.") }
     }
-    viewing?.let { url -> PictureViewer(url) { viewing = null } }
+    viewing?.let { url ->
+        val vm = viewingMsg
+        val md = vm?.media?.takeIf { it.url.isNotBlank() }
+        val ratio = if ((md?.width ?: 0) > 0 && (md?.height ?: 0) > 0) md!!.width!!.toFloat() / md.height!! else 1f
+        // Forward from here too (user, 11 Dec 2026): photos, GIFs, any picture in a message.
+        com.agani.syncup.chat.PictureViewer(url, onClose = { viewing = null; viewingMsg = null }, gif = md?.gif == true, video = md?.kind == "video",
+            ratio = ratio, onForward = vm?.let { msg -> { viewing = null; viewingMsg = null; forwarding = msg } })
+    }
 }
 
 /** A message from someone I blocked, folded away — "Show" opens it. */
@@ -880,6 +1062,7 @@ private fun MembersSheet(thread: PesuGroupThread, onDismiss: () -> Unit, onPriva
     val name = g?.name.orEmpty().ifBlank { "this group" }
     val on = thread.members.filter { it.onTalk }
     val off = thread.members.filter { !it.onTalk }
+    WatchPresence(on.filter { !it.me }.map { it.code })
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Text(g?.name.orEmpty().ifBlank { "Members" }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 20.dp))
@@ -924,7 +1107,7 @@ private fun SheetLabel(text: String) {
 private fun MemberLine(m: PesuGroupMemberDto, sub: String? = null, end: @Composable () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 4.dp)) {
-        MemberAvatar(m.name, m.account)
+        MemberAvatar(m.name, m.account, code = if (m.me) "" else m.code)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(m.name.ifBlank { "Someone" }, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -934,40 +1117,6 @@ private fun MemberLine(m: PesuGroupMemberDto, sub: String? = null, end: @Composa
             if (sub != null) Text(sub, fontSize = 13.sp, color = cs.onSurfaceVariant)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { end() }
-    }
-}
-
-/** Hold a message: Copy, Edit (mine), Message them privately, Delete for everyone (mine — or anyone's as the Owner), Report. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun GroupMessageActions(
-    m: PesuMessageDto,
-    groupName: String,
-    owner: Boolean,
-    privateName: String?,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onPrivate: () -> Unit,
-    onReport: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            if (m.text.isNotBlank()) ActionLine(Icons.Rounded.ContentCopy, "Copy", null, cs.onSurface) {
-                clipboard.setText(AnnotatedString(m.text))
-                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                onDismiss()
-            }
-            if (m.mine && m.text.isNotBlank()) ActionLine(Icons.Rounded.Edit, "Edit", null, cs.onSurface) { onDismiss(); onEdit() }
-            if (privateName != null) ActionLine(Icons.AutoMirrored.Rounded.Chat, "Message $privateName privately", null, cs.onSurface) { onDismiss(); onPrivate() }
-            if (m.mine || owner) ActionLine(Icons.Rounded.DeleteOutline, "Delete for everyone", if (!m.mine) "You're the Owner of $groupName" else null, cs.error) {
-                onDismiss(); onDelete()
-            }
-            if (!m.mine) ActionLine(Icons.Rounded.Flag, "Report", null, cs.onSurface) { onDismiss(); onReport() }
-        }
     }
 }
 

@@ -453,6 +453,6 @@ fun Avatar(name: String, size: Int = 36) {
     val tints = com.agani.syncup.music.ToolTint.entries
     val t = tints[(name.trim().lowercase().hashCode() and 0x7FFFFFFF) % tints.size]
     Box(Modifier.size(size.dp).clip(CircleShape).background(t.tile), contentAlignment = Alignment.Center) {
-        Text(name.trim().take(1).uppercase().ifBlank { "?" }, fontSize = (size * 0.42f).sp, fontWeight = FontWeight.SemiBold, color = t.icon)
+        Text(com.agani.syncup.ui.initials(name), fontSize = (size * 0.42f).sp, fontWeight = FontWeight.SemiBold, color = t.icon)
     }
 }

@@ -12,6 +12,9 @@ object ChatNotices {
     private const val PREFS = "chat_notices"
     const val CHAT_TAG = "chat"
     const val TALK_TAG = "pesu"
+    /** Someone reacted to my message in a Talk chat / group chat: its own quiet notification, gone once that chat is opened. */
+    const val TALK_REACT_TAG = "pesu-react"
+    const val GROUP_REACT_TAG = "pesu-group-react"
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -32,5 +35,10 @@ object ChatNotices {
     /** A Talk chat was seen: its notification goes. */
     fun clearTalk(context: Context, chatId: Long) {
         runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(TALK_TAG, chatId.toInt()) }
+    }
+
+    /** The chat ([group]: a group chat) was opened: "… reacted ❤️ to your message" goes too. */
+    fun clearReacted(context: Context, id: Long, group: Boolean = false) {
+        runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(if (group) GROUP_REACT_TAG else TALK_REACT_TAG, id.toInt()) }
     }
 }

@@ -363,7 +363,9 @@ class WebPlatform(private val activity: ComponentActivity) {
             WebViewCompat.addWebMessageListener(webView, MediaDetector.BRIDGE, setOf("*")) { _, message, _, _, _ ->
                 if (!BrowserSettings.mediaDetector) return@addWebMessageListener
                 val m = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
-                MediaDetector.fromPage(m.optString("url"), m.optString("name"), m.optBoolean("playing"))?.let { MediaDetector.add(tab, it) }
+                if (m.optInt("pic") == 1) {
+                    MediaDetector.picture(m.optString("url"), m.optInt("w"), m.optInt("h"), m.optBoolean("meta"), m.optBoolean("video"))?.let { MediaDetector.add(tab, it) }
+                } else MediaDetector.fromPage(m.optString("url"), m.optString("name"), m.optBoolean("playing"))?.let { MediaDetector.add(tab, it) }
             }
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {

@@ -431,7 +431,7 @@ fun Avatar(user: User, unread: Boolean = false, size: Dp = 40.dp, onClick: (() -
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(size).clip(CircleShape).background(cs.primaryContainer), contentAlignment = Alignment.Center) {
-            Text(user.name.take(1).uppercase(), color = cs.onPrimaryContainer, fontWeight = FontWeight.Medium, fontSize = (size.value * 0.4f).sp)
+            Text(com.agani.syncup.ui.initials(user.name), color = cs.onPrimaryContainer, fontWeight = FontWeight.Medium, fontSize = (size.value * 0.4f).sp)
         }
         if (unread) {
             Box(

@@ -1,5 +1,6 @@
 package com.agani.syncup.ui
 
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -119,7 +120,7 @@ fun SettingsHome(
                         .clickable { onPage(SettingsPage.ACCOUNT) }.padding(16.dp),
                 ) {
                     Box(Modifier.size(54.dp).clip(CircleShape).background(cs.primary), contentAlignment = Alignment.Center) {
-                        Text(user.name.trim().take(1).uppercase().ifBlank { "?" }, color = cs.onPrimary, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                        Text(initials(user.name), color = cs.onPrimary, fontSize = 22.sp, fontWeight = FontWeight.Medium)
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
@@ -220,7 +221,7 @@ fun SettingsHome(
                     // A support agent's Chat is the inbox of everyone's chats.
                     val agent = user.chatAgent == true
                     GroupRow(
-                        Icons.AutoMirrored.Rounded.Chat, if (agent) "Support inbox" else "Chat with admin",
+                        Icons.Rounded.SupportAgent, if (agent) "Support inbox" else "Chat with admin",
                         when {
                             agent && chatUnread > 0 -> "$chatUnread unread message${if (chatUnread == 1) "" else "s"}"
                             agent -> "Everyone's chats with support"

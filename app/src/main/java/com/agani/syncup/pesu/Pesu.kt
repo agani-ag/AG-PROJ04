@@ -71,6 +71,8 @@ object Pesu {
     /** Goes up on every Pesu push: an open screen looks for news at once. */
     var pings by mutableIntStateOf(0)
         private set
+    /** Opened from a search result: ("chat:<id>" | "group:<id>", the message to go to). */
+    var pendingJump: Pair<String, Long>? = null
     /** A Pesu ID from a QR / link (syncup://pesu/…): Pesu opens "New chat" with it. */
     var pendingCode by mutableStateOf<String?>(null)
 
@@ -168,6 +170,50 @@ object Pesu {
     /** A message deleted in [chatId] (the server, live). */
     fun deleted(chatId: Long, id: Long) {
         openThread?.takeIf { it.chatId == chatId }?.onDeleted(id)
+    }
+
+    /** My message in [chatId] was deleted by the other person on their side (the server, live). */
+    fun peerDeleted(chatId: Long, id: Long) {
+        openThread?.takeIf { it.chatId == chatId }?.onPeerDeleted(id)
+    }
+
+    /** A message's reactions changed in [chatId] (the server, live). */
+    fun reacted(chatId: Long, id: Long, reactions: List<PesuReactionDto>) {
+        openThread?.takeIf { it.chatId == chatId }?.onReacted(id, reactions)
+    }
+
+    /** A group message's reactions changed (the server, live). */
+    fun groupReacted(groupId: Long, id: Long, reactions: List<PesuReactionDto>) {
+        openGroupThread?.takeIf { it.groupId == groupId }?.onReacted(id, reactions)
+    }
+
+    /**
+     * Forward [m] (from a 1:1 chat [fromChat] or a group chat [fromGroup]) to up to 5 chats / group chats — an
+     * ordinary new message there, no "Forwarded" mark (user, 11 Dec 2026); its upload is reused. Errors to show.
+     */
+    suspend fun forward(context: Context, m: PesuMessageDto, fromChat: Long?, fromGroup: Long?, toChats: List<Long>, toGroups: List<Long>): String? = runCatching {
+        val body = JsonObject().apply {
+            add("from", JsonObject().apply { if (fromChat != null) addProperty("chat", fromChat) else addProperty("group", fromGroup) })
+            addProperty("message", m.id)
+            add("to", com.google.gson.JsonArray().apply {
+                toChats.forEach { id -> add(JsonObject().apply { addProperty("chat", id) }) }
+                toGroups.forEach { id -> add(JsonObject().apply { addProperty("group", id) }) }
+            })
+        }
+        val r = call(context) { a, k -> ApiClient.service.pesuForward(a, k, body) }
+        val failed = r.getAsJsonArray("failed")?.size() ?: 0
+        val sent = r.getAsJsonArray("sent")?.size() ?: 0
+        refreshSoon(context, 200)
+        when {
+            failed == 0 -> null
+            sent == 0 -> r.getAsJsonArray("failed")?.get(0)?.asJsonObject?.get("error")?.asString ?: "Couldn't forward it."
+            else -> "Sent to $sent — $failed couldn't get it."
+        }
+    }.getOrElse { it.message ?: "Couldn't forward it." }
+
+    /** Search across Talk (2+ letters). */
+    suspend fun search(context: Context, q: String): Result<PesuSearchResponse> = runCatching {
+        call(context) { a, k -> ApiClient.service.pesuSearch(a, k, q.trim()) }
     }
 
     /** They've read my messages up to [upto] (the server, live): ✓✓ at once. */
@@ -276,14 +322,20 @@ object Pesu {
     }
 
     /** A group chat's push (on a background thread): what to show, or null. Muted groups get none from the server. */
-    suspend fun onGroupPush(context: Context, groupId: Long, what: String): PesuNotice? {
+    suspend fun onGroupPush(context: Context, groupId: Long, what: String, reactId: Long? = null, reactEmoji: String? = null): PesuNotice? {
         init(context)
         pings++
-        if (groupId == showingGroup || what != "message") return null
+        if (groupId == showingGroup || (what != "message" && what != "reacted")) return null
         if (TokenStore(context).token() == null) return null
         refreshGroups(context)
         refresh(context)
         val g = groups.firstOrNull { it.id == groupId } ?: return null
+        if (what == "reacted") {
+            // Someone reacted to my message: a quiet notification (unless the group's muted — then none is sent).
+            val emoji = reactEmoji ?: return null
+            val who = reactWho(context, groupId, reactId, emoji)
+            return PesuNotice(groupId, g.name, "${who ?: "Someone"} reacted $emoji to your message", group = true, reaction = true)
+        }
         val last = g.last
         if (g.muted || g.unread <= 0 || last == null || last.blocked || last.mine) return null
         val who = last.from?.name?.takeIf { it.isNotBlank() }
@@ -355,6 +407,7 @@ object Pesu {
     /** Signed out: this phone's state is someone else's now. */
     fun signedOut() {
         me = null
+        support = null
         loaded = false
         chats.clear()
         requests.clear()
@@ -389,6 +442,16 @@ object Pesu {
         took(context, call(context) { a, k -> ApiClient.service.pesuSave(a, k, body) }.me)
         null
     }.getOrElse { it.message }
+
+    /** "SyncUp Support" in Talk's chats (the chat with admin): its unread count and newest message (signed in). */
+    var support by mutableStateOf<com.agani.syncup.data.ChatUnreadResponse?>(null)
+        private set
+
+    /** The chat with admin's count and newest message, for its row among Talk's chats (marks nothing read). */
+    suspend fun refreshSupport(context: Context) {
+        val token = TokenStore(context).token() ?: run { support = null; return }
+        runCatching { ApiClient.service.chatUnread("Bearer $token") }.onSuccess { support = it }
+    }
 
     /** The chat list and requests. */
     suspend fun refresh(context: Context): String? = runCatching {
@@ -450,7 +513,7 @@ object Pesu {
     }.getOrElse { it.message }
 
     /** A Pesu push arrived (on a background thread): what to show, or null when nothing needs a notification. */
-    suspend fun onPush(context: Context, chatId: Long, what: String): PesuNotice? {
+    suspend fun onPush(context: Context, chatId: Long, what: String, reactEmoji: String? = null): PesuNotice? {
         init(context)
         pings++
         if (chatId == showingChat || (showingList && what != "message")) return null
@@ -462,6 +525,11 @@ object Pesu {
         return when (what) {
             "request" -> PesuNotice(chatId, who, "wants to chat: ${preview(chat.last)}", maxOf(1, chat.unread))
             "accepted" -> PesuNotice(chatId, who, "accepted your request")
+            // A quiet one (no sound), apart from the chat's messages notification.
+            "reacted" -> reactEmoji?.let { e ->
+                val about = chat.reacted?.let { r -> r.text.takeIf { it.isNotBlank() }?.let { " \"${it.take(60)}\"" } ?: kindWord(r.kind)?.let { " ($it)" } }.orEmpty()
+                PesuNotice(chatId, who, "reacted $e to your message$about", reaction = true)
+            }
             else -> if (chat.unread > 0) PesuNotice(chatId, who, preview(chat.last), chat.unread) else null
         }
     }
@@ -469,16 +537,35 @@ object Pesu {
     fun preview(m: PesuMessageDto?): String = when {
         m == null -> "New chat"
         m.text.isNotBlank() -> m.text.take(120)
+        m.media?.gif == true -> "GIF"
         m.media?.kind == "video" -> "🎬 Video"
         m.media?.kind == "audio" -> "🎤 Voice note"
         m.media?.kind == "file" -> "📄 " + (m.media.name ?: "File")
         m.media != null -> "📷 Photo"
         else -> "New message"
     }
+
+    /** "Photo", "Video"…: a message without words, in a line ("reacted ❤️ to your message (Photo)"). */
+    fun kindWord(kind: String?): String? = when (kind) {
+        "image" -> "Photo"; "video" -> "Video"; "audio" -> "Voice note"; "file" -> "File"; else -> null
+    }
+
+    /** Who reacted (a group): their People name from the open thread, or by asking the group (best effort). */
+    private suspend fun reactWho(context: Context, groupId: Long, id: Long?, emoji: String): String? = runCatching {
+        if (id == null) return null
+        val t = groupGson.fromJson(groupGet(context, "pesu/groups/$groupId", mapOf("from_id" to id.toString())), PesuGroupThreadResponse::class.java)
+        val m = t.messages?.firstOrNull { it.id == id } ?: return null
+        val codes = m.reactions?.firstOrNull { it.emoji == emoji }?.who.orEmpty()
+        val mine = t.members?.firstOrNull { it.me }?.code
+        val code = codes.lastOrNull { it != mine } ?: return null
+        t.members?.firstOrNull { it.code == code }?.name?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 }
 
 /** A notification to show for a Pesu push. [group]: [chatId] is a People group's chat (Talk → Groups). */
-data class PesuNotice(val chatId: Long, val title: String, val text: String, val count: Int = 1, val group: Boolean = false)
+data class PesuNotice(val chatId: Long, val title: String, val text: String, val count: Int = 1, val group: Boolean = false,
+                      /** Someone reacted to my message: quiet (no sound), its own notification apart from the messages'. */
+                      val reaction: Boolean = false)
 
 /**
  * One Pesu chat on screen: its messages (newest page first, older on scrolling up), sending text, photos, videos and
@@ -487,7 +574,7 @@ data class PesuNotice(val chatId: Long, val title: String, val text: String, val
 class PesuThread(private val context: Context, val chatId: Long, start: PesuChatDto?) {
     val messages = mutableStateListOf<PesuMessageDto>()
     /** My message on its way (a clock), or that couldn't go (tap to try again). */
-    data class Pending(val key: Long, val text: String, val atMs: Long, val failed: Boolean = false)
+    data class Pending(val key: Long, val text: String, val atMs: Long, val failed: Boolean = false, val replyTo: PesuMessageDto? = null)
     val pending = mutableStateListOf<Pending>()
     private val rowKeys = HashMap<Long, String>()
     private var nextKey = 1L
@@ -528,6 +615,48 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
         messages.sortBy { it.id }
     }
 
+    /** Jumped to an old message (a quote, a search result): the page from it to the newest replaced what was here. */
+    suspend fun jumpTo(id: Long): Boolean {
+        if (messages.any { it.id == id }) return true
+        return runCatching { Pesu.call(context) { a, k -> ApiClient.service.pesuThread(a, k, chatId, fromId = id) } }
+            .map { d ->
+                messages.clear()
+                add(d.messages)
+                d.messages.maxOfOrNull { it.id }?.let { fetchedUpto = maxOf(fetchedUpto, it) }
+                hasMore = d.hasMore
+                loaded = true
+                messages.any { it.id == id }
+            }.getOrDefault(false)
+    }
+
+    /** Search inside this chat: the matching messages' ids, newest first. */
+    suspend fun search(q: String): Result<List<Long>> = runCatching {
+        val r = Pesu.call(context) { a, k -> ApiClient.service.pesuChatSearch(a, k, chatId, q.trim()) }
+        r.getAsJsonArray("ids")?.map { it.asLong }.orEmpty()
+    }
+
+    /** My reaction: [emoji] (the same again takes it away). Shown at once; an error to show, or null. */
+    suspend fun react(m: PesuMessageDto, emoji: String): String? {
+        val myCode = Pesu.me?.code.orEmpty()
+        val before = m.reactions
+        onReacted(m.id, withMyReaction(before.orEmpty(), myCode, emoji))
+        return runCatching {
+            val r = Pesu.call(context) { a, k ->
+                ApiClient.service.pesuMessageChange(a, k, chatId, m.id, "react", JsonObject().apply { addProperty("emoji", emoji) })
+            }
+            onReacted(m.id, reactionsOf(r))
+            null
+        }.getOrElse { e ->
+            onReacted(m.id, before.orEmpty())
+            e.message ?: "Couldn't react."
+        }
+    }
+
+    fun onReacted(id: Long, reactions: List<PesuReactionDto>) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i >= 0) messages[i] = messages[i].copy(reactions = reactions)
+    }
+
     suspend fun refresh() {
         runCatching {
             val after = fetchedUpto.takeIf { it > 0 }
@@ -555,6 +684,12 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
         messages.removeAll { it.id == id }
     }
 
+    /** They deleted my message on their side: it stays here, marked. */
+    fun onPeerDeleted(id: Long) {
+        val i = messages.indexOfFirst { it.id == id }
+        if (i >= 0) messages[i] = messages[i].copy(peerDeleted = true)
+    }
+
     /** Change my message's words. An error to show, or null. */
     suspend fun edit(m: PesuMessageDto, text: String): String? = runCatching {
         val r = Pesu.call(context) { a, k ->
@@ -564,7 +699,7 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
         null
     }.getOrElse { it.message ?: "Couldn't change it." }
 
-    /** Delete my message for both of us, for good. An error to show, or null. */
+    /** Delete a message: mine for both of us, for good; theirs from my side only (they see "Deleted by …"). An error to show, or null. */
     suspend fun delete(m: PesuMessageDto): String? = runCatching {
         Pesu.call(context) { a, k -> ApiClient.service.pesuMessageChange(a, k, chatId, m.id, "delete", JsonObject()) }
         onDeleted(m.id)
@@ -598,14 +733,15 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
     }.getOrElse { it.message ?: "Couldn't send it." }
 
     /** My message, shown at once (a clock until the server has it); then [deliver] it. */
-    fun queue(text: String): Pending = Pending(nextKey++, text.trim(), System.currentTimeMillis()).also { pending += it }
+    fun queue(text: String, replyTo: PesuMessageDto? = null): Pending =
+        Pending(nextKey++, text.trim(), System.currentTimeMillis(), replyTo = replyTo).also { pending += it }
 
     /** Send a queued message. An error to show (it stays, marked "not sent"), or null. */
     suspend fun deliver(p: Pending): String? {
         // Their "typing…" stays until this message reaches them — then it becomes the message (no gap). Typing
         // again later is said at once.
         Pesu.typedAgain(chatId)
-        val err = post(JsonObject().apply { addProperty("text", p.text) })
+        val err = post(JsonObject().apply { addProperty("text", p.text); p.replyTo?.let { addProperty("reply_to", it.id) } })
         val i = pending.indexOfFirst { it.key == p.key }
         if (i >= 0) { if (err != null) pending[i] = p.copy(failed = true) else pending.removeAt(i) }
         return err
@@ -627,11 +763,12 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
      * A photo (made smaller first), a video or an audio file from the phone, or a recorded voice note ([file]): signed
      * by the server, uploaded to Cloudinary, then sent with [caption].
      */
-    suspend fun sendMedia(kind: String, uri: Uri?, file: File?, caption: String): String? {
-        uploadWhat = uploadWord(kind)
+    suspend fun sendMedia(kind: String, uri: Uri?, file: File?, caption: String, replyTo: PesuMessageDto? = null, gif: Boolean = false): String? {
+        uploadWhat = if (gif) "GIF" else uploadWord(kind)
         uploading = 0f
         try {
-            val body = uploadTalkMedia(context, kind, uri, file, caption) { uploading = it }
+            val body = uploadTalkMedia(context, kind, uri, file, caption, gif) { uploading = it }
+            replyTo?.let { body.addProperty("reply_to", it.id) }
             return post(body)
         } catch (e: PesuException) {
             return e.message
@@ -654,8 +791,14 @@ internal fun uploadWord(kind: String): String = when (kind) { "image" -> "photo"
  * the server, uploaded to Cloudinary — the message body to send ({text: [caption], media: {kind, result}}), for a 1:1
  * chat or a group chat. Throws [PesuException] / [CloudException] with words to show.
  */
-internal suspend fun uploadTalkMedia(context: Context, kind: String, uri: Uri?, file: File?, caption: String, progress: (Float) -> Unit): JsonObject {
+internal suspend fun uploadTalkMedia(context: Context, kind0: String, uri: Uri?, file: File?, caption: String, gif: Boolean = false,
+                                     progress: (Float) -> Unit): JsonObject {
+    // A GIF goes up as a video: Cloudinary keeps it as a looping MP4 (user, 11 Dec 2026: same look, far smaller).
+    val kind = if (gif && kind0 == "image") "video" else kind0
     val source = when {
+        // A GIF goes up as it is (shrinking would stop it moving).
+        gif && file != null -> UploadSource.stream(context, file.name, if (file.name.endsWith(".mp4")) "video/mp4" else "image/gif", file.length()) { file.inputStream() }
+        gif && uri != null -> UploadSource.of(context, uri)
         kind == "image" && uri != null -> {
             val bytes = withContext(Dispatchers.IO) { ChatConversation.shrink(context, uri) } ?: throw PesuException("Couldn't read that photo.")
             UploadSource.stream(context, "photo.jpg", "image/jpeg", bytes.size.toLong()) { ByteArrayInputStream(bytes) }
@@ -665,7 +808,7 @@ internal suspend fun uploadTalkMedia(context: Context, kind: String, uri: Uri?, 
         else -> throw PesuException("Nothing to send.")
     }
     val signed = Pesu.call(context) { a, k ->
-        ApiClient.service.pesuMedia(a, k, JsonObject().apply { addProperty("kind", kind); addProperty("name", source.name) })
+        ApiClient.service.pesuMedia(a, k, JsonObject().apply { addProperty("kind", kind); addProperty("name", source.name); if (gif) addProperty("gif", true) })
     }
     if (source.size > signed.maxBytes) throw PesuException("That's too big to send (up to ${signed.maxBytes / (1024 * 1024)} MB).")
     val result = CloudHttp.upload(signed.url, signed.params, source) { sent ->
@@ -675,7 +818,23 @@ internal suspend fun uploadTalkMedia(context: Context, kind: String, uri: Uri?, 
         addProperty("text", caption.trim())
         add("media", JsonObject().apply {
             addProperty("kind", kind)
+            if (gif) addProperty("gif", true)
             add("result", JsonParser.parseString(result.toString()))
         })
     }
 }
+
+/** [list] with my reaction set to [emoji] (or taken away when it was already that) — shown before the server answers. */
+internal fun withMyReaction(list: List<PesuReactionDto>, myCode: String, emoji: String): List<PesuReactionDto> {
+    val had = list.firstOrNull { myCode in it.who }?.emoji
+    val out = list.map { r -> r.copy(who = r.who - myCode) }.filter { it.who.isNotEmpty() }.toMutableList()
+    if (had != emoji) {
+        val i = out.indexOfFirst { it.emoji == emoji }
+        if (i >= 0) out[i] = out[i].copy(who = out[i].who + myCode) else out += PesuReactionDto(emoji, listOf(myCode))
+    }
+    return out
+}
+
+/** The server's {"reactions": [...]} answer. */
+internal fun reactionsOf(o: JsonObject): List<PesuReactionDto> =
+    o.getAsJsonArray("reactions")?.let { arr -> com.google.gson.Gson().fromJson(arr, Array<PesuReactionDto>::class.java)?.toList() }.orEmpty()

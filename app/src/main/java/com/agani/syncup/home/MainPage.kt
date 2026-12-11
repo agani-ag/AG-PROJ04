@@ -1,5 +1,6 @@
 package com.agani.syncup.home
 
+import androidx.compose.material.icons.rounded.SupportAgent
 import com.agani.syncup.ui.remoteTextKeys
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import android.content.ActivityNotFoundException
@@ -361,7 +362,7 @@ fun MainPage(
                                 .background(if (signedIn) cs.primary else cs.surfaceContainerHigh)
                                 .clickable(onClickLabel = "Your account and settings", onClick = onAvatar),
                         ) {
-                            val initial = userName?.trim()?.take(1)?.uppercase()?.takeIf { signedIn && it.isNotBlank() }
+                            val initial = userName?.takeIf { signedIn && it.isNotBlank() }?.let { com.agani.syncup.ui.initials(it) }
                             if (initial != null) Text(initial, color = cs.onPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                             else Icon(Icons.Rounded.Person, "Your account and settings", tint = cs.onSurfaceVariant, modifier = Modifier.size(24.dp))
                         }
@@ -1368,7 +1369,7 @@ private fun settingsIndex(signedIn: Boolean): List<SettingHit> {
             add(SettingHit("Sync on this phone", "Setting · Sync", Icons.Rounded.History, "sync backup devices", SettingsPage.SYNC,
                 checked = sync.enabled, onToggle = { sync.setSyncEnabled(it) }))
             add(SettingHit("Partners", "Your partners", Icons.Rounded.Groups, "partner school password", SettingsPage.PARTNERS))
-            add(SettingHit("Chat with admin", "Help from the SyncUp admin", Icons.Rounded.Groups, "chat support help message admin feedback", SettingsPage.CHAT))
+            add(SettingHit("Chat with admin", "Help from the SyncUp admin", Icons.Rounded.SupportAgent, "chat support help message admin feedback", SettingsPage.CHAT))
         }
         add(SettingHit("Default browser", b, Icons.Rounded.Language, "links open default", SettingsPage.BROWSER))
         add(SettingHit("Search engine", b, Icons.Rounded.Search, "google bing duckduckgo", SettingsPage.BROWSER, value = BrowserSettings.searchEngine.label))

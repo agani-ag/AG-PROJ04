@@ -1,5 +1,8 @@
 package com.agani.syncup.browser
 
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.ui.text.withLink
+
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.material.icons.rounded.SimCard
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.ManageAccounts
@@ -105,6 +109,8 @@ class AuthFormState {
     var phone by mutableStateOf("")
     var newPassword by mutableStateOf("")
     var agreed by mutableStateOf(false)
+    /** Sign-up: date of birth, "yyyy-mm-dd". */
+    var dob by mutableStateOf<String?>(null)
 
     fun clear() {
         creating = false
@@ -116,6 +122,7 @@ class AuthFormState {
         phone = ""
         newPassword = ""
         agreed = false
+        dob = null
     }
 }
 
@@ -134,7 +141,7 @@ fun SignInSheet(
     signupEnabled: Boolean,
     privacyUrl: String,
     onLogin: (mode: LoginMode, login: String, password: String) -> Unit,
-    onSignup: (name: String, email: String, phone: String, password: String) -> Unit,
+    onSignup: (name: String, email: String, phone: String, password: String, dob: String?) -> Unit,
     onClearError: () -> Unit,
 ) {
     var creating by form::creating
@@ -353,7 +360,7 @@ private fun SignUpForm(
     loading: Boolean,
     error: String?,
     privacyUrl: String,
-    onSignup: (name: String, email: String, phone: String, password: String) -> Unit,
+    onSignup: (name: String, email: String, phone: String, password: String, dob: String?) -> Unit,
     onSignIn: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -364,6 +371,7 @@ private fun SignUpForm(
     var phone by form::phone
     var password by form::newPassword
     var agreed by form::agreed
+    var dob by form::dob
     // The phone's own numbers (Google's sheet), offered once when the mobile field is first tapped empty.
     val phoneHint = rememberPhoneHint { phone = it }
     var hintOffered by remember { mutableStateOf(false) }
@@ -371,7 +379,18 @@ private fun SignUpForm(
     val emailBad = email.isNotBlank() && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()
     val phoneBad = phone.isNotBlank() && !isIndianMobile(phone)
     val ready = name.isNotBlank() && (email.isNotBlank() || phone.isNotBlank()) && !emailBad && !phoneBad &&
-        password.length >= 6 && agreed
+        password.length >= 6 && agreed && dob != null
+
+    // Date of birth (11 Dec 2026): asked here, so 18+ can open Talk straight away (under 18: Talk turns on at 18).
+    fun pickDob() {
+        val now = java.util.Calendar.getInstance()
+        val start = dob?.split("-")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 3 } ?: listOf(2000, 1, 1)
+        android.app.DatePickerDialog(context, { _, y, m, d -> dob = "%04d-%02d-%02d".format(y, m + 1, d) }, start[0], start[1] - 1, start[2]).apply {
+            datePicker.maxDate = now.timeInMillis
+            datePicker.minDate = java.util.Calendar.getInstance().apply { set(now.get(java.util.Calendar.YEAR) - 120, 0, 1) }.timeInMillis
+            setTitle("Date of birth")
+        }.show()
+    }
 
     SheetTitle("Create your account", "Sign in on any device to get your bookmarks, history and tabs")
     Spacer(Modifier.height(20.dp))
@@ -414,24 +433,44 @@ private fun SignUpForm(
     )
     Spacer(Modifier.height(6.dp))
     PasswordField(password, { password = it }, supporting = "At least 6 characters")
+    Spacer(Modifier.height(4.dp))
+    Box {
+        OutlinedTextField(
+            value = dob?.let { com.agani.syncup.about.dobWithAge(it) }.orEmpty(), onValueChange = {}, readOnly = true,
+            label = { Text("Date of birth") },
+            leadingIcon = { Icon(Icons.Rounded.Cake, null) },
+            supportingText = { Text("Talk is for 18 and over — you can change it later in Settings → About you") },
+            singleLine = true, shape = shape, modifier = Modifier.fillMaxWidth(),
+        )
+        // The whole field opens the calendar.
+        Box(Modifier.matchParentSize().padding(bottom = 22.dp).clip(shape).clickable(onClickLabel = "Choose your date of birth") { pickDob() })
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { agreed = !agreed }.padding(vertical = 4.dp),
     ) {
         Checkbox(checked = agreed, onCheckedChange = { agreed = it })
-        Text("I agree to the ", fontSize = 14.sp, color = cs.onSurface)
-        Text(
-            "Privacy policy", fontSize = 14.sp, color = cs.primary, fontWeight = FontWeight.Medium,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = privacyUrl.isNotBlank()) {
-                runCatching { context.startActivity(com.agani.syncup.web.WebViewActivity.intent(context, privacyUrl, "Privacy Policy")) }
-            },
-        )
+        // One tick for both (11 Dec 2026): the Privacy policy and the Talk rules — no separate step for Talk later.
+        val talkUrl = com.agani.syncup.pesu.Pesu.termsUrl
+        val words = androidx.compose.ui.text.buildAnnotatedString {
+            append("I agree to the ")
+            withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("privacy",
+                androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = cs.primary, fontWeight = FontWeight.Medium))) {
+                if (privacyUrl.isNotBlank()) runCatching { context.startActivity(com.agani.syncup.web.WebViewActivity.intent(context, privacyUrl, "Privacy Policy")) }
+            }) { append("Privacy policy") }
+            append(" and the ")
+            withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("talk",
+                androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = cs.primary, fontWeight = FontWeight.Medium))) {
+                if (talkUrl.isNotBlank()) runCatching { context.startActivity(com.agani.syncup.web.WebViewActivity.intent(context, talkUrl, "Talk rules")) }
+            }) { append("Talk rules") }
+        }
+        Text(words, fontSize = 14.sp, color = cs.onSurface)
     }
     if (error != null) {
         Text(error, color = cs.error, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 6.dp))
     }
     Spacer(Modifier.height(8.dp))
-    PrimaryButton("Create account", loading, ready) { onSignup(name, email, phone, password) }
+    PrimaryButton("Create account", loading, ready) { onSignup(name, email, phone, password, dob) }
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         Text("Already have an account?", fontSize = 14.sp, color = cs.onSurfaceVariant)
         TextButton(onClick = onSignIn) { Text("Sign in") }
@@ -500,7 +539,7 @@ fun AccountSheet(
             val unread = account.chatUnread
             TonalRow(
                 "Chat with admin", if (unread > 0) "New reply from SyncUp" else "Message SyncUp support",
-                leading = { IconTile(Icons.Rounded.ChatBubbleOutline, container = cs.surfaceContainerHigh, content = cs.onSurfaceVariant) },
+                leading = { IconTile(Icons.Rounded.SupportAgent, container = cs.surfaceContainerHigh, content = cs.onSurfaceVariant) },
                 trailing = { if (unread > 0) CountBadge("$unread new") },
                 minHeight = 60.dp,
                 onClick = onChat,

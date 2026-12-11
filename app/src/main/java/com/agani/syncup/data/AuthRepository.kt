@@ -40,7 +40,7 @@ class AuthRepository(private val tokenStore: TokenStore) {
     }
 
     /** Create a self sign-up account; signs it in on success (same response as login). */
-    suspend fun signup(name: String, email: String, phone: String, password: String): Result<Session> = runCatching {
+    suspend fun signup(name: String, email: String, phone: String, password: String, dob: String? = null): Result<Session> = runCatching {
         val resp = call("Couldn't create the account. Please try again.") {
             ApiClient.service.signup(
                 SignupRequest(
@@ -51,6 +51,8 @@ class AuthRepository(private val tokenStore: TokenStore) {
                     acceptPrivacy = true,
                     deviceId = tokenStore.deviceId(),
                     appVersion = BuildConfig.VERSION_NAME,
+                    dateOfBirth = dob,
+                    talkRules = true,
                 ),
             )
         }

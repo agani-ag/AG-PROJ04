@@ -1,5 +1,10 @@
 package com.agani.syncup.browser
 
+import com.agani.syncup.pesu.toItem
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.Close
+
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -104,7 +109,7 @@ class BrowserActions(
     val onSignIn: () -> Unit,
     val onDismissSignIn: () -> Unit,
     val onLogin: (mode: LoginMode, login: String, password: String) -> Unit,
-    val onSignup: (name: String, email: String, phone: String, password: String) -> Unit,
+    val onSignup: (name: String, email: String, phone: String, password: String, dob: String?) -> Unit,
     val onClearAuthError: () -> Unit,
     val onSignOut: () -> Unit,
     val onOpenPartners: () -> Unit,
@@ -174,6 +179,9 @@ fun BrowserScreen(
     var showWorkInfo by remember { mutableStateOf(false) }
     var finding by remember { mutableStateOf(false) }
     var showDetected by remember { mutableStateOf(false) }
+    // Send to Talk (11 Dec 2026): what's going, a GIF waiting for its version, and its versions (null = looking).
+    var sendItems by remember { mutableStateOf<List<com.agani.syncup.pesu.SendItem>?>(null) }
+    var gifChoosing by remember { mutableStateOf<DetectedFile?>(null) }
     // The tab group whose page list is open (from the group strip), or null.
     var groupSheet by remember { mutableStateOf<Long?>(null) }
     var previousSection by remember { mutableStateOf(Section.NORMAL) }
@@ -435,8 +443,10 @@ fun BrowserScreen(
                             if (!showPageBar || barHidden) ProgressLine(tab.loading, tab.progress, Modifier.align(Alignment.TopStart))
                             PullIndicator(tab, Modifier.align(Alignment.TopCenter))
                             // Videos, music and files on the page that can be downloaded.
-                            if (BrowserSettings.mediaDetector && tab.detected.isNotEmpty() && !editing) {
-                                DetectorButton(tab.detected.size, onClick = { showDetected = true }, Modifier.align(Alignment.BottomEnd).padding(12.dp))
+                            // Small pictures (icons, buttons) don't count: they only show when asked for.
+                            val found = tab.detected.count { !it.small }
+                            if (BrowserSettings.mediaDetector && found > 0 && !editing) {
+                                DetectorButton(found, onClick = { showDetected = true }, Modifier.align(Alignment.BottomEnd).padding(12.dp))
                             }
                         }
                     }
@@ -630,15 +640,64 @@ fun BrowserScreen(
             }
         }
 
-        // The detector's list: videos, music and files on this page.
+        // A GIF to send (user, 11 Dec 2026): no versions to choose — its MP4 when it has one (same look, far smaller),
+        // else the GIF itself (the server keeps it as MP4); then Send to Talk.
+        fun chooseGif(f: DetectedFile) {
+            if (gifChoosing != null) return
+            gifChoosing = f
+            android.widget.Toast.makeText(context, "Getting the GIF…", android.widget.Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val id = com.agani.syncup.pesu.TalkSend.giphyId(f.url) ?: tab?.url?.let { com.agani.syncup.pesu.TalkSend.giphyId(it) }
+                val giferId = com.agani.syncup.pesu.TalkSend.giferId(f.url) ?: tab?.url?.let { com.agani.syncup.pesu.TalkSend.giferId(it) }
+                val versions = when {
+                    id != null -> com.agani.syncup.pesu.TalkSend.giphyVersions(id)
+                    giferId != null -> com.agani.syncup.pesu.TalkSend.giferVersions(giferId)
+                    else -> {
+                        val page = tab?.url.orEmpty()
+                        (if (com.agani.syncup.pesu.TalkGifPick.isGifPage(page)) com.agani.syncup.pesu.TalkSend.tenorPageVersions(page) else emptyList()).ifEmpty {
+                            com.agani.syncup.pesu.TalkSend.tenorVersions(tab?.detected?.toList().orEmpty())
+                        }.ifEmpty {
+                            com.agani.syncup.pesu.TalkSend.sized(listOf(com.agani.syncup.pesu.GifVersion("GIF", f.url, if (f.kind == com.agani.syncup.downloads.FileKind.VIDEO) "video" else "image")))
+                        }
+                    }
+                }
+                gifChoosing = null
+                val v = com.agani.syncup.pesu.TalkSend.bestFit(versions)
+                if (v == null) {
+                    android.widget.Toast.makeText(context, "That GIF is too big to send.", android.widget.Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val wv = tab?.let { tabs.viewOf(it) }
+                val r = if (wv != null && tab != null) web.downloadRequest(wv, tab, v.url) else com.agani.syncup.downloads.DownloadRequest(v.url)
+                sendItems = listOf(v.toItem(r))
+            }
+        }
+        sendItems?.let { items -> com.agani.syncup.pesu.SendToTalkSheet(items, onDismiss = { sendItems = null }) }
+
+        // The detector's list: videos, music, pictures, GIFs and files on this page.
         if (showDetected && tab != null && tab.detected.isNotEmpty()) {
             val wv = tabs.viewOf(tab)
             DetectedSheet(
                 files = tab.detected.toList(),
                 requestFor = { url -> if (wv != null) web.downloadRequest(wv, tab, url) else com.agani.syncup.downloads.DownloadRequest(url) },
-                onSave = { f ->
-                    wv?.let { web.downloadUrl(it, tab, f.url, f.name, ask = false) }
-                    Toast.makeText(context, "Downloading ${f.name}", Toast.LENGTH_SHORT).show()
+                onSave = { list ->
+                    showDetected = false
+                    list.forEach { f -> wv?.let { web.downloadUrl(it, tab, f.url, f.name, ask = false) } }
+                    Toast.makeText(context, if (list.size == 1) "Downloading ${list[0].name}" else "Downloading ${list.size} files", Toast.LENGTH_SHORT).show()
+                },
+                onSendToTalk = { list ->
+                    showDetected = false
+                    val one = list.singleOrNull()
+                    if (one != null && one.gif && (MediaDetector.gifHost(android.net.Uri.parse(one.url).host.orEmpty()) || com.agani.syncup.pesu.TalkSend.giphyId(tab.url) != null || com.agani.syncup.pesu.TalkSend.giferId(tab.url) != null)) {
+                        chooseGif(one)  // the sender picks the version
+                    } else sendItems = list.map { f ->
+                        val r = if (wv != null) web.downloadRequest(wv, tab, f.url) else com.agani.syncup.downloads.DownloadRequest(f.url)
+                        com.agani.syncup.pesu.SendItem(f.url, when (f.kind) {
+                            com.agani.syncup.downloads.FileKind.VIDEO -> "video"
+                            com.agani.syncup.downloads.FileKind.MUSIC -> "audio"
+                            else -> "image"
+                        }, f.gif, f.name, r)
+                    }
                 },
                 onPlay = { f ->
                     // A video found on the page plays in SyncUp's video player (same cookies and referer as the page).
@@ -647,11 +706,6 @@ fun BrowserScreen(
                     context.startActivity(
                         com.agani.syncup.video.VideoPlayerActivity.intent(context, r.url, f.name, "Video link", r.userAgent, r.referer, r.cookies),
                     )
-                },
-                onSaveAll = {
-                    showDetected = false
-                    tab.detected.toList().forEach { f -> wv?.let { web.downloadUrl(it, tab, f.url, f.name, ask = false) } }
-                    Toast.makeText(context, "Downloading ${tab.detected.size} files", Toast.LENGTH_SHORT).show()
                 },
                 onDismiss = { showDetected = false },
             )
@@ -802,3 +856,4 @@ private fun openInBrowserApp(context: Context, url: String) {
         runCatching { context.startActivity(Intent.createChooser(view, "Open with")) }.isSuccess
     if (!opened) Toast.makeText(context, "No browser app found", Toast.LENGTH_SHORT).show()
 }
+

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Shortcut
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -142,7 +143,7 @@ private fun Polling(everyMs: Long, refresh: suspend () -> Unit) {
 /** A row in the chat, oldest first: a message from the server, or mine still on its way. */
 private class ChatRowItem(val key: String, val mine: Boolean, val atMs: Long, val msg: ChatMessageDto?, val pending: ChatConversation.Pending?)
 
-private fun initialsOf(name: String) = name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
+private fun initialsOf(name: String) = com.agani.syncup.ui.initials(name, empty = "")
 
 /**
  * One chat: the person's own with support (title "Chat with admin"), or an agent's with one person. Live over SyncUp
@@ -219,7 +220,7 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
             title = if (conv.target == null) title else p?.name?.takeIf { it.isNotBlank() } ?: title,
             subtitle = subtitle, highlight = typing, onBack = onBack,
             avatar = {
-                if (conv.target == null) ChatAvatar(icon = Icons.Rounded.SupportAgent, online = conv.otherOnline || supportOnline)
+                if (conv.target == null) ChatAvatar(icon = Icons.Rounded.SupportAgent, color = cs.primary, fg = cs.onPrimary, online = conv.otherOnline || supportOnline)
                 else ChatAvatar(initials = initialsOf(p?.name ?: ""), color = Color(AVATAR[((p?.id ?: 0L) % AVATAR.size).toInt()]),
                     fg = Color.White, online = p?.online == true)
             },
@@ -364,9 +365,16 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
 }
 
 /** A picture full screen: pinch to zoom, × to close. */
+@Composable
+fun PictureViewer(url: String, onClose: () -> Unit) = PictureViewer(url, onClose, gif = false)
+
+/**
+ * A picture full screen (pinch to zoom). [gif]: it moves — a GIF picture, or with [video] a looping silent MP4. [onForward]:
+ * a Forward button at the top right (Talk, user 11 Dec 2026).
+ */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun PictureViewer(url: String, onClose: () -> Unit) {
+fun PictureViewer(url: String, onClose: () -> Unit, gif: Boolean, video: Boolean = false, ratio: Float = 1f, onForward: (() -> Unit)? = null) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             var scale by remember { mutableStateOf(1f) }
@@ -375,13 +383,19 @@ fun PictureViewer(url: String, onClose: () -> Unit) {
                 scale = (scale * z).coerceIn(1f, 5f)
                 offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero
             }
-            AsyncImage(
-                model = sized(url, 2000), contentDescription = "Photo", contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().transformable(zoom, canPan = { scale > 1f })
-                    .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
-            )
-            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(4.dp)) {
+            val zoomed = Modifier.fillMaxSize().transformable(zoom, canPan = { scale > 1f })
+                .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
+            when {
+                gif && video -> Box(zoomed, contentAlignment = Alignment.Center) {
+                    com.agani.syncup.ui.GifVideo(url, Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.3f, 3f)), badge = false)
+                }
+                gif -> com.agani.syncup.ui.AnimatedGif(url, zoomed, badge = false)
+                else -> AsyncImage(model = sized(url, 2000), contentDescription = "Photo", contentScale = ContentScale.Fit, modifier = zoomed)
+            }
+            Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 BarIcon(Icons.Rounded.Close, "Close", tint = Color.White, onClick = onClose)
+                Spacer(Modifier.weight(1f))
+                if (onForward != null) BarIcon(Icons.Rounded.Shortcut, "Forward", tint = Color.White, onClick = onForward)
             }
         }
     }
@@ -394,7 +408,7 @@ private val AVATAR = listOf(0xFF2563EB, 0xFF16A34A, 0xFF7C3AED, 0xFFDB2777, 0xFF
 private fun Initials(name: String, id: Long, online: Boolean) {
     Box {
         Box(Modifier.size(44.dp).clip(CircleShape).background(Color(AVATAR[(id % AVATAR.size).toInt()])), contentAlignment = Alignment.Center) {
-            Text(name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifBlank { "?" },
+            Text(com.agani.syncup.ui.initials(name),
                 color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp)
         }
         if (online) Box(Modifier.align(Alignment.BottomEnd).size(12.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
@@ -517,7 +531,7 @@ fun ChatApp(agent: Boolean, startWith: Long?, onClose: () -> Unit) {
     val context = LocalContext.current
     if (!agent) {
         val conv = remember { ChatConversation(context.applicationContext, null) }
-        ChatThreadScreen(conv, "Chat with admin", onBack = onClose)
+        ChatThreadScreen(conv, "SyncUp Support", onBack = onClose)
         return
     }
     val inbox = remember { ChatInbox(context.applicationContext) }

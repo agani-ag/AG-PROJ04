@@ -252,7 +252,21 @@ interface ApiService {
         @Path("id") id: Long,
         @Query("after") after: Long? = null,
         @Query("before") before: Long? = null,
+        /** Jump to a message (a quote, a search result): 20 before it up to the newest. */
+        @Query("from_id") fromId: Long? = null,
     ): com.agani.syncup.pesu.PesuThreadResponse
+
+    /** Forward one message to up to 5 chats / group chats: {from: {chat|group: id}, message, to: [{chat|group: id}]}. */
+    @POST("pesu/forward")
+    suspend fun pesuForward(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    /** Search across Talk: chats, group chats and messages. */
+    @GET("pesu/search")
+    suspend fun pesuSearch(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Query("q") q: String): com.agani.syncup.pesu.PesuSearchResponse
+
+    /** Search inside one chat: the ids of its messages that match (newest first). */
+    @GET("pesu/chats/{id}/search")
+    suspend fun pesuChatSearch(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Query("q") q: String): com.google.gson.JsonObject
 
     @POST("pesu/chats/{id}/send")
     suspend fun pesuSend(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuSentResponse

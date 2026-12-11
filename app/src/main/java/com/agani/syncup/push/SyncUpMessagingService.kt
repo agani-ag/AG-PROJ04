@@ -51,7 +51,8 @@ class SyncUpMessagingService : FirebaseMessagingService() {
                 val notice = runCatching {
                     kotlinx.coroutines.runBlocking {
                         kotlinx.coroutines.withTimeoutOrNull(9_000) {
-                            com.agani.syncup.pesu.Pesu.onGroupPush(applicationContext, groupId, message.data["what"].orEmpty())
+                            com.agani.syncup.pesu.Pesu.onGroupPush(applicationContext, groupId, message.data["what"].orEmpty(),
+                                message.data["id"]?.toLongOrNull(), message.data["emoji"])
                         }
                     }
                 }.getOrNull() ?: return
@@ -62,7 +63,7 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             val notice = runCatching {
                 kotlinx.coroutines.runBlocking {
                     kotlinx.coroutines.withTimeoutOrNull(9_000) {
-                        com.agani.syncup.pesu.Pesu.onPush(applicationContext, chatId, message.data["what"].orEmpty())
+                        com.agani.syncup.pesu.Pesu.onPush(applicationContext, chatId, message.data["what"].orEmpty(), message.data["emoji"])
                     }
                 }
             }.getOrNull() ?: return
@@ -165,7 +166,8 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             else -> CHANNEL_ID
         }
         val builder = NotificationCompat.Builder(this, channel)
-            .setSmallIcon(R.drawable.ic_sync)
+            // Own icon per kind: chat with admin = headset, everything else from SyncUp = the sync mark.
+            .setSmallIcon(if (openChat) R.drawable.ic_notify_admin_chat else R.drawable.ic_sync)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
@@ -229,17 +231,18 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val shown = NotificationCompat.Builder(this, PESU_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_sync)
+            .setSmallIcon(R.drawable.ic_notify_talk)
             .setContentTitle(n.title)
             .setContentText(n.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setNumber(n.count)  // unread in this chat: the app icon's badge counts them
+            .setNumber(if (n.reaction) 0 else n.count)  // unread in this chat: the app icon's badge counts them
+            .setSilent(n.reaction)  // "reacted ❤️ to your message" is quiet
             .setAutoCancel(true)
             .setContentIntent(open)
             .build()
-        // One per chat; it goes once the chat is seen in the app (ChatNotices.clearTalk).
-        runCatching { mgr.notify(ChatNotices.TALK_TAG, n.chatId.toInt(), shown) }
+        // One per chat; it goes once the chat is seen in the app (ChatNotices.clearTalk / clearReacted).
+        runCatching { mgr.notify(if (n.reaction) ChatNotices.TALK_REACT_TAG else ChatNotices.TALK_TAG, n.chatId.toInt(), shown) }
     }
 
     companion object {

@@ -82,10 +82,10 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Create an account (only offered while the admin allows sign-up); signs it in on success. */
-    fun signup(name: String, email: String, phone: String, password: String) {
+    fun signup(name: String, email: String, phone: String, password: String, dob: String? = null) {
         if (state.loading) return
         state = state.copy(loading = true, error = null)
-        viewModelScope.launch { finishSignIn(repository.signup(name, email, phone, password), "Couldn't create the account") }
+        viewModelScope.launch { finishSignIn(repository.signup(name, email, phone, password, dob), "Couldn't create the account") }
     }
 
     private fun finishSignIn(result: Result<AuthRepository.Session>, fallback: String) {

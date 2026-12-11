@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -190,18 +192,61 @@ fun ChatBubble(
     /** Hold a message: Copy, Edit, Delete. */
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** A reply: the quote of the message it answers, at the top. */
+    quote: (@Composable (fg: Color) -> Unit)? = null,
+    /** The emoji on it (tap: who reacted). */
+    reactions: List<ReactionChip> = emptyList(),
+    onReactions: () -> Unit = {},
+    /** Swipe right to reply. */
+    onSwipeReply: (() -> Unit)? = null,
+    /** A small line under it ("Deleted by AG"). */
+    note: String? = null,
+    /** Jumped to (a quote, a search result): it flashes. */
+    highlight: Boolean = false,
+    /** Search inside the chat: these words are marked in the text. */
+    marked: String? = null,
+    /** Tap a link in the text (null: links are just text). */
+    onLink: ((String) -> Unit)? = null,
+    /** Under the words: a link's card ("Tap to load", "Show link info"). */
+    below: @Composable (fg: Color) -> Unit = {},
     media: @Composable (fg: Color) -> Unit = {},
+    /** A photo/GIF/video message: the bubble takes this colour (from the picture), with white or black words on it. */
+    tint: Color? = null,
+) {
+    SwipeToReply(enabled = onSwipeReply != null && state != SendState.SENDING && state != SendState.FAILED, onReply = { onSwipeReply?.invoke() }) {
+        BubbleBody(text, mine, time, firstOfRun, lastOfRun, state, by, onRetry, edited, onLongPress, modifier, quote, reactions, onReactions,
+            highlight, marked, onLink, below, media, tint, note)
+    }
+}
+
+@Composable
+private fun BubbleBody(
+    text: String, mine: Boolean, time: String, firstOfRun: Boolean, lastOfRun: Boolean, state: SendState?, by: String?,
+    onRetry: (() -> Unit)?, edited: Boolean, onLongPress: (() -> Unit)?, modifier: Modifier,
+    quote: (@Composable (fg: Color) -> Unit)?, reactions: List<ReactionChip>, onReactions: () -> Unit,
+    highlight: Boolean, marked: String?, onLink: ((String) -> Unit)?,
+    below: @Composable (fg: Color) -> Unit, media: @Composable (fg: Color) -> Unit, tint: Color? = null, note: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
-    val bg = if (mine) cs.primary else cs.surfaceContainerHigh
-    val fg = if (mine) cs.onPrimary else cs.onSurface
-    val meta = if (mine) cs.onPrimary.copy(alpha = .75f) else cs.onSurfaceVariant
+    val tintFg = tint?.let { if (it.luminance() > .55f) Color(0xFF111111) else Color.White }
+    val bg = tint ?: if (mine) cs.primary else cs.surfaceContainerHigh
+    val fg = tintFg ?: if (mine) cs.onPrimary else cs.onSurface
+    val meta = tintFg?.copy(alpha = .8f) ?: if (mine) cs.onPrimary.copy(alpha = .75f) else cs.onSurfaceVariant
     val big = 20.dp
     val small = 6.dp
     val shape = if (mine) RoundedCornerShape(big, if (firstOfRun) big else small, if (lastOfRun) big else small, big)
     else RoundedCornerShape(if (firstOfRun) big else small, big, big, if (lastOfRun) big else small)
+    // Jumped to: a soft band behind it that fades away.
+    val flash = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(highlight) {
+        if (highlight) {
+            flash.snapTo(1f)
+            delay(900)
+            flash.animateTo(0f, androidx.compose.animation.core.tween(900))
+        }
+    }
     Row(
-        modifier.fillMaxWidth().padding(top = if (firstOfRun) 8.dp else 2.dp),
+        modifier.fillMaxWidth().background(cs.primary.copy(alpha = .16f * flash.value)).padding(top = if (firstOfRun) 8.dp else 2.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start, modifier = Modifier.widthIn(max = 310.dp)) {
@@ -220,14 +265,21 @@ fun ChatBubble(
                     )
                     .graphicsLayer { alpha = if (state == SendState.SENDING) .85f else 1f },
             ) {
+                quote?.invoke(fg)
                 media(fg)
                 if (text.isNotBlank()) {
                     Box(Modifier.padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 6.dp)) {
-                        TextWithMeta(text, fg) { Meta(stamp, state, meta, Modifier) }
+                        TextWithMeta(text, fg, marked, onLink, linkColor = tintFg ?: if (mine) cs.onPrimary else cs.primary) { Meta(stamp, state, meta, Modifier) }
                     }
+                    below(fg)
                 } else {
                     Meta(stamp, state, meta, Modifier.align(Alignment.End).padding(start = 12.dp, end = 10.dp, top = 2.dp, bottom = 6.dp))
                 }
+            }
+            if (reactions.isNotEmpty()) Box(Modifier.padding(top = 2.dp)) { ReactionPills(reactions, mine, onReactions) }
+            if (note != null) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp, end = 6.dp, start = 6.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                Text(" $note", fontSize = 11.5.sp, color = cs.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
             }
             if (state == SendState.FAILED) Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -245,10 +297,14 @@ fun ChatBubble(
  * at the right. Measured, so it never runs into the text.
  */
 @Composable
-private fun TextWithMeta(text: String, fg: Color, meta: @Composable () -> Unit) {
+private fun TextWithMeta(text: String, fg: Color, marked: String? = null, onLink: ((String) -> Unit)? = null, linkColor: Color = fg,
+                         meta: @Composable () -> Unit) {
     val last = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val markBg = MaterialTheme.colorScheme.tertiaryContainer
+    val markFg = MaterialTheme.colorScheme.onTertiaryContainer
+    val shown = remember(text, marked, onLink != null, linkColor, markBg) { chatText(text, marked, onLink, linkColor, markBg, markFg) }
     Layout(content = {
-        Text(text, color = fg, fontSize = 15.5.sp, lineHeight = 21.sp, onTextLayout = { last[0] = it })
+        Text(shown, color = fg, fontSize = 15.5.sp, lineHeight = 21.sp, onTextLayout = { last[0] = it })
         meta()
     }) { measurables, constraints ->
         val words = measurables[0].measure(constraints.copy(minWidth = 0))
@@ -358,9 +414,15 @@ fun ChatAvatar(initials: String? = null, icon: ImageVector? = null, color: Color
             if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size((size * .55f).dp))
             else Text(initials.orEmpty().ifBlank { "?" }, color = fg, fontWeight = FontWeight.SemiBold, fontSize = (size * .38f).sp)
         }
-        if (online) Box(Modifier.align(Alignment.BottomEnd).size(13.dp).clip(CircleShape).background(cs.surface).padding(2.dp)) {
-            Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFF16A34A)))
-        }
+        if (online) OnlineDot(Modifier.align(Alignment.BottomEnd))
+    }
+}
+
+/** The green "online now" dot on an avatar's corner, ringed in the page colour. */
+@Composable
+fun OnlineDot(modifier: Modifier = Modifier, size: Int = 13) {
+    Box(modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
+        Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFF16A34A)))
     }
 }
 
@@ -381,6 +443,10 @@ fun ChatComposer(
     /** Changing a message I sent: a strip says so (× stops), and ✓ saves it. */
     editing: Boolean = false,
     onCancelEdit: () -> Unit = {},
+    /** Replying: "Replying to …" and a line of the message above the box (× stops). */
+    replyTitle: String? = null,
+    replyLine: String = "",
+    onCancelReply: () -> Unit = {},
     leading: @Composable RowScope.() -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
@@ -388,6 +454,7 @@ fun ChatComposer(
     val ctx = androidx.compose.ui.platform.LocalContext.current
     remember { ChatPrefs.load(ctx) }
     val enterSends = ChatPrefs.enterToSend
+    if (replyTitle != null && !editing) ReplyBar(replyTitle, replyLine, onCancelReply)
     if (editing) Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
@@ -462,6 +529,7 @@ fun MessageActions(text: String, canEdit: Boolean, canDelete: Boolean, onEdit: (
                 android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
                 onDismiss()
             }
+            firstLink(text)?.let { link -> ActionRow(Icons.Rounded.Link, "Copy link", cs.onSurface) { copyText(context, link, "Link copied"); onDismiss() } }
             if (canEdit) ActionRow(Icons.Rounded.Edit, "Edit", cs.onSurface) { onDismiss(); onEdit() }
             if (canDelete) ActionRow(Icons.Rounded.DeleteOutline, "Delete for everyone", cs.error) { onDismiss(); onDelete() }
         }
@@ -481,11 +549,13 @@ private fun ActionRow(icon: ImageVector, label: String, color: Color, onClick: (
 
 /** Delete one message: for both people, for good. */
 @Composable
-fun DeleteMessageDialog(onDelete: () -> Unit, onDismiss: () -> Unit) {
+fun DeleteMessageDialog(onDelete: () -> Unit, onDismiss: () -> Unit, theirsFrom: String? = null) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete this message?") },
-        text = { Text("It's deleted for both of you, for good — with its photo, video or voice note.") },
+        // Theirs (user, 11 Dec 2026): off my side only, and they're told.
+        text = { Text(if (theirsFrom != null) "It's removed from your chat. $theirsFrom will see that you deleted it."
+                      else "It's deleted for both of you, for good — with its photo, video or voice note.") },
         confirmButton = { androidx.compose.material3.TextButton(onClick = { onDismiss(); onDelete() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
@@ -510,3 +580,32 @@ fun ChatNotice(text: String, modifier: Modifier = Modifier, buttons: @Composable
         Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = buttons)
     }
 }
+
+/**
+ * A message's words: links underlined and tappable (they open in SyncUp's browser), and — while searching the chat —
+ * the searched words marked.
+ */
+internal fun chatText(text: String, marked: String?, onLink: ((String) -> Unit)?, linkColor: Color, markBg: Color, markFg: Color): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.buildAnnotatedString {
+        append(text)
+        if (onLink != null) for (r in findLinks(text)) {
+            val url = linkUrl(text.substring(r))
+            addLink(
+                androidx.compose.ui.text.LinkAnnotation.Clickable(
+                    tag = url,
+                    styles = androidx.compose.ui.text.TextLinkStyles(
+                        androidx.compose.ui.text.SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                    ),
+                ) { onLink(url) },
+                r.first, r.last + 1,
+            )
+        }
+        val words = marked?.trim()?.split(Regex("\\s+"))?.filter { it.length >= 2 }.orEmpty()
+        for (w in words) {
+            var i = text.indexOf(w, ignoreCase = true)
+            while (i >= 0) {
+                addStyle(androidx.compose.ui.text.SpanStyle(background = markBg, color = markFg), i, i + w.length)
+                i = text.indexOf(w, i + w.length, ignoreCase = true)
+            }
+        }
+    }

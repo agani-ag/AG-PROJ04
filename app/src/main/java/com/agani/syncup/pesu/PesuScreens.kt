@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
@@ -60,7 +62,11 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PersonAddAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -121,6 +127,15 @@ import com.agani.syncup.browser.ui.EmptyState
 import com.agani.syncup.chat.PictureViewer
 import com.agani.syncup.music.ToolTopBar
 import com.agani.syncup.ui.ChatBubble
+import com.agani.syncup.ui.ChatSearchBar
+import com.agani.syncup.ui.EmojiPickerSheet
+import com.agani.syncup.ui.LinkCard
+import com.agani.syncup.ui.MessageMenu
+import com.agani.syncup.ui.ReactionChip
+import com.agani.syncup.ui.ReplyQuote
+import com.agani.syncup.ui.WhoReacted
+import com.agani.syncup.ui.WhoReactedSheet
+import com.agani.syncup.ui.openInSyncUp
 import com.agani.syncup.ui.ChatComposer
 import com.agani.syncup.ui.ChatDateChip
 import com.agani.syncup.ui.ChatNotice
@@ -147,7 +162,7 @@ import java.util.Calendar
 private val AVATAR = listOf(0xFF2563EB, 0xFF16A34A, 0xFF7C3AED, 0xFFDB2777, 0xFFEA580C, 0xFF4F46E5, 0xFFC026D3, 0xFFCA8A04)
 
 /** A Cloudinary file at a light size: pictures as they are, videos as their first frame. */
-private fun cloudSized(url: String, side: Int, frame: Boolean = false): String {
+internal fun cloudSized(url: String, side: Int, frame: Boolean = false): String {
     val i = url.indexOf("/upload/")
     if (i < 0) return url
     val rest = url.substring(i + 8)
@@ -180,12 +195,15 @@ internal fun seconds(s: Double?): String {
 }
 
 @Composable
-private fun Avatar(person: PesuPersonDto, size: Int = 44) {
-    val letters = person.name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
-        .ifBlank { person.code.take(2) }
-    Box(Modifier.size(size.dp).clip(CircleShape).background(Color(AVATAR[(person.code.hashCode() and 0x7fffffff) % AVATAR.size])),
-        contentAlignment = Alignment.Center) {
-        Text(letters, color = Color.White, fontWeight = FontWeight.Medium, fontSize = (size * 0.34).sp)
+internal fun Avatar(person: PesuPersonDto, size: Int = 44) {
+    val letters = com.agani.syncup.ui.initials(person.name, empty = person.code.take(2))
+    Box {
+        Box(Modifier.size(size.dp).clip(CircleShape).background(Color(AVATAR[(person.code.hashCode() and 0x7fffffff) % AVATAR.size])),
+            contentAlignment = Alignment.Center) {
+            Text(letters, color = Color.White, fontWeight = FontWeight.Medium, fontSize = (size * 0.34).sp)
+        }
+        // Online now (user, 11 Dec 2026: the dot everywhere a person shows).
+        if (TalkPresence.online[person.code] == true) com.agani.syncup.ui.OnlineDot(Modifier.align(Alignment.BottomEnd), size = if (size >= 40) 13 else 11)
     }
 }
 
@@ -218,7 +236,8 @@ private fun openPage(context: android.content.Context, url: String, title: Strin
  * notification) opens that chat; "group:<id>" a People group's chat (Talk → Groups).
  */
 @Composable
-fun PesuScreen(onBack: () -> Unit, start: String? = null, onStartUsed: () -> Unit = {}) {
+fun PesuScreen(onBack: () -> Unit, start: String? = null, onStartUsed: () -> Unit = {},
+               support: TalkSupport? = null, onOpenSupport: () -> Unit = {}, onSignIn: (() -> Unit)? = null) {
     val context = LocalContext.current
     remember { Pesu.init(context) }
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -245,7 +264,9 @@ fun PesuScreen(onBack: () -> Unit, start: String? = null, onStartUsed: () -> Uni
                 EmptyState(Icons.Rounded.Block, "Talk is for people aged 18 or over",
                     "From your date of birth, you can't use Talk yet.")
             }
-        } else PesuPages(onBack, open, { open = it }, openGroup, { openGroup = it }, me, scope)
+        } else androidx.compose.runtime.CompositionLocalProvider(LocalTalkHost provides TalkHost(support, onOpenSupport, onSignIn)) {
+            PesuPages(onBack, open, { open = it }, openGroup, { openGroup = it }, me, scope)
+        }
     }
 }
 
@@ -317,15 +338,18 @@ private fun Welcome(onBack: () -> Unit, ready: PesuMeDto? = null) {
                     "Block or report anyone, any time.",
                 fontSize = 15.sp, lineHeight = 21.sp, color = cs.onSurfaceVariant, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            OutlinedTextField(
-                value = name, onValueChange = { name = it.take(40) }, singleLine = true,
-                label = { Text("Name to show (optional)") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
-            )
-            Text("People see this name with your ID. Leave it blank to stay just an ID.", fontSize = 12.sp, color = cs.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-            CheckLine(agree, { agree = it }, "I agree to the Talk rules", Modifier.padding(top = 16.dp))
+            // An account's ID (11 Dec 2026): one quick step — just the tick; a name to show is in Talk settings.
+            if (ready == null) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.take(40) }, singleLine = true,
+                    label = { Text("Name to show (optional)") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                )
+                Text("People see this name with your ID. Leave it blank to stay just an ID.", fontSize = 12.sp, color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+            }
+            CheckLine(agree, { agree = it }, "I agree to the Talk rules", Modifier.padding(top = if (ready == null) 16.dp else 24.dp))
             TextButton(onClick = { openPage(context, Pesu.termsUrl, "Talk rules") }, enabled = Pesu.termsUrl.isNotBlank(),
                 modifier = Modifier.padding(start = 36.dp)) { Text("Read the rules") }
             error?.let { Text(it, color = cs.error, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
@@ -334,6 +358,15 @@ private fun Welcome(onBack: () -> Unit, ready: PesuMeDto? = null) {
                 enabled = agree && !busy,
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp),
             ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(if (ready != null) "Start using Talk" else "Get my Talk ID") }
+            // Signed out: Talk works with an anonymous ID as before — or sign in, and the account's ID is used.
+            val signIn = LocalTalkHost.current.onSignIn
+            if (ready == null && signIn != null) Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            ) {
+                Text("Have a SyncUp account?", fontSize = 14.sp, color = cs.onSurfaceVariant)
+                TextButton(onClick = signIn) { Text("Sign in") }
+            }
             TextButton(onClick = { openPage(context, Pesu.childSafetyUrl, "Child safety") }, enabled = Pesu.childSafetyUrl.isNotBlank(),
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) {
                 Text("Our child safety standards", fontSize = 13.sp)
@@ -378,6 +411,9 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
     var newChatCode by remember { mutableStateOf("") }
     var settings by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
+    var searchAll by rememberSaveable { mutableStateOf(false) }
+    val support = LocalTalkHost.current.support
+    val onOpenSupport = LocalTalkHost.current.onOpenSupport
     // Someone's Pesu ID from a QR / link: New chat, filled in.
     LaunchedEffect(Pesu.pendingCode) {
         Pesu.pendingCode?.let { newChatCode = it; newChat = true; Pesu.pendingCode = null }
@@ -397,12 +433,25 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
     Polling(8_000) {
         error = Pesu.refresh(context)
         if (signedIn) groupsError = Pesu.refreshGroups(context)
+        if (support != null) Pesu.refreshSupport(context)
         firstLoad = false
     }
 
+    WatchPresence((Pesu.chats + Pesu.requests).map { it.peer.code }, agents = support != null && !support.agent)
+    if (searchAll) {
+        TalkSearchPage(
+            onBack = { searchAll = false },
+            onOpenChat = { id, msg -> searchAll = false; Pesu.pendingJump = msg?.let { "chat:$id" to it }; onOpen(id) },
+            onOpenGroup = { id, msg -> searchAll = false; Pesu.pendingJump = msg?.let { "group:$id" to it }; onOpenGroup(id) },
+        )
+        return
+    }
     Box(Modifier.fillMaxSize().background(cs.surface)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            ToolTopBar("Talk", onBack) { BarIcon(Icons.Rounded.Settings, "Talk settings") { settings = true } }
+            ToolTopBar("Talk", onBack) {
+                BarIcon(Icons.Rounded.Search, "Search Talk") { searchAll = true }
+                BarIcon(Icons.Rounded.Settings, "Talk settings") { settings = true }
+            }
             // ---- my ID
             Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
                 .background(cs.primaryContainer).padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -426,19 +475,31 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
             // ---- Chats | Requests | Groups | Blocked (user, 3 Dec 2026: blocked people in their own pill, Unblock right
             // there; Groups = my People groups' chats, before Blocked — signed in only)
             var blocked by remember { mutableStateOf<List<PesuPersonDto>?>(null) }
-            LaunchedEffect(tab) { if (tab == 3 || blocked == null) blocked = Pesu.blocked(context).getOrNull() ?: blocked }
-            LaunchedEffect(signedIn) { if (!signedIn && tab == 2) tab = 0 }
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Chats") })
-                FilterChip(selected = tab == 1, onClick = { tab = 1 },
-                    label = { Text(if (Pesu.requests.isEmpty()) "Requests" else "Requests · ${Pesu.requests.size}") })
-                if (signedIn) FilterChip(selected = tab == 2, onClick = { tab = 2 },
-                    label = { Text(Pesu.unreadGroups.takeIf { it > 0 }?.let { "Groups · $it" } ?: "Groups") })
-                FilterChip(selected = tab == 3, onClick = { tab = 3 },
-                    label = { Text(blocked?.size?.takeIf { it > 0 }?.let { "Blocked · $it" } ?: "Blocked") })
+            LaunchedEffect(tab, listInFront) { if (listInFront) blocked = Pesu.blocked(context).getOrNull() ?: blocked }
+            // A pill shows only when it has something in it (user, 11 Dec 2026); only Chats left → no pills at all.
+            val showRequests = Pesu.requests.isNotEmpty()
+            val showGroups = signedIn && Pesu.groups.isNotEmpty()
+            val showBlocked = !blocked.isNullOrEmpty()
+            LaunchedEffect(showRequests, showGroups, showBlocked) {
+                if ((tab == 1 && !showRequests) || (tab == 2 && !showGroups) || (tab == 3 && !showBlocked)) tab = 0
+            }
+            if (showRequests || showGroups || showBlocked) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Chats") })
+                    if (showRequests) FilterChip(selected = tab == 1, onClick = { tab = 1 },
+                        label = { Text("Requests · ${Pesu.requests.size}") })
+                    if (showGroups) FilterChip(selected = tab == 2, onClick = { tab = 2 },
+                        label = { Text(Pesu.unreadGroups.takeIf { it > 0 }?.let { "Groups · $it" } ?: "Groups") })
+                    if (showBlocked) FilterChip(selected = tab == 3, onClick = { tab = 3 },
+                        label = { Text("Blocked · ${blocked?.size ?: 0}") })
+                }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val rows = if (tab == 0) Pesu.chats else Pesu.requests
+                // "SyncUp Support" is just a chat (user, 11 Dec 2026): among the others, by its newest message.
+                val supportLast = Pesu.support?.last
+                val supportAt = supportLast?.atMs ?: 0L
+                val supportAfter = if (tab == 0 && support != null) rows.indexOfFirst { it.atMs < supportAt }.let { if (it < 0) rows.size else it } else -1
                 if (tab == 2) {
                     GroupsList(onOpen = onOpenGroup, error = groupsError, onRetry = { scope.launch { groupsError = Pesu.refreshGroups(context) } })
                 } else if (tab == 3) {
@@ -472,12 +533,15 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
                     firstLoad && rows.isEmpty() && error == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     rows.isEmpty() && error != null -> EmptyState(Icons.Rounded.ErrorOutline, "Can't load your chats", error,
                         action = "Try again", onAction = { scope.launch { error = Pesu.refresh(context) } })
+                    rows.isEmpty() && tab == 0 && support != null -> LazyColumn { item(key = "support") { SupportRow(support, onOpenSupport) } }
                     rows.isEmpty() && tab == 0 -> EmptyState(Icons.Rounded.Forum, "No chats yet", "Tap + and enter someone's Talk ID, or share yours.")
                     rows.isEmpty() -> EmptyState(Icons.Rounded.PersonAddAlt, "No requests", "When someone new asks to chat, it shows here.")
                     else -> LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-                        items(rows, key = { it.id }) { c ->
-                            if (tab == 0) ChatRow(c) { onOpen(c.id) } else RequestRow(c, onOpen = { onOpen(c.id) })
+                        rows.forEachIndexed { i, c ->
+                            if (i == supportAfter && support != null) item(key = "support") { SupportRow(support, onOpenSupport) }
+                            item(key = c.id) { if (tab == 0) ChatRow(c) { onOpen(c.id) } else RequestRow(c, onOpen = { onOpen(c.id) }) }
                         }
+                        if (supportAfter == rows.size && support != null) item(key = "support") { SupportRow(support, onOpenSupport) }
                     }
                 }
             }
@@ -498,6 +562,48 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
     if (settings) SettingsSheet(onDismiss = { settings = false })
 }
 
+/** "SyncUp Support" in Talk (user, 11 Dec 2026): the chat with admin, as a Talk chat — [unread] from the admin. */
+data class TalkSupport(val unread: Int, val agent: Boolean = false)
+
+/** What Talk gets from the app around it: SyncUp Support (signed in, not an agent) and Sign in (signed out). */
+internal class TalkHost(val support: TalkSupport?, val onOpenSupport: () -> Unit, val onSignIn: (() -> Unit)?)
+
+internal val LocalTalkHost = androidx.compose.runtime.staticCompositionLocalOf { TalkHost(null, {}, null) }
+
+/** The chat with admin among Talk's chats (opens the same chat; a support agent gets the inbox). */
+@Composable
+private fun SupportRow(s: TalkSupport, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val last = Pesu.support?.last
+    val unread = Pesu.support?.count ?: s.unread
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Box {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(cs.primary), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.SupportAgent, null, tint = cs.onPrimary, modifier = Modifier.size(24.dp))
+            }
+            if (TalkPresence.agents) com.agani.syncup.ui.OnlineDot(Modifier.align(Alignment.BottomEnd))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (s.agent) "SyncUp Support · inbox" else "SyncUp Support", fontSize = 16.sp,
+                    fontWeight = if (unread > 0) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Rounded.Verified, "Official", tint = cs.primary, modifier = Modifier.padding(start = 4.dp).size(16.dp))
+            }
+            val said = when {
+                last == null -> if (s.agent) "People's chats with SyncUp" else "Ask us anything — we'll reply here"
+                else -> (if (last.sender == "user" && !s.agent) "You: " else "") + last.body.ifBlank { if (last.image) "📷 Photo" else "Message" }
+            }
+            Text(said, fontSize = 14.sp, color = if (unread > 0) cs.onSurface else cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            if (last != null) Text(timeText(last.atMs), fontSize = 12.sp, color = if (unread > 0) cs.primary else cs.onSurfaceVariant)
+            if (unread > 0) Box(Modifier.padding(top = 4.dp).clip(CircleShape).background(cs.primary).padding(horizontal = 7.dp, vertical = 1.dp)) {
+                Text(if (unread > 99) "99+" else unread.toString(), color = cs.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ChatRow(c: PesuChatDto, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
@@ -506,6 +612,9 @@ private fun ChatRow(c: PesuChatDto, onClick: () -> Unit) {
         c.state == "request" && c.iAsked -> "Request sent · " + Pesu.preview(c.last)
         c.blocked -> "Blocked"
         c.peer.gone -> "Can't get messages"
+        // They reacted to my message after the last one: "Kavi reacted ❤️ to "See you at 6"" (no unread count).
+        c.reacted != null && c.unread == 0 -> "${c.peer.label} reacted ${c.reacted.emoji} to " +
+            (c.reacted.text.takeIf { it.isNotBlank() }?.let { "\"$it\"" } ?: Pesu.kindWord(c.reacted.kind)?.lowercase()?.let { "your $it" } ?: "your message")
         else -> (if (c.last?.mine == true) "You: " else "") + Pesu.preview(c.last)
     }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -710,23 +819,41 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var draft by rememberSaveable { mutableStateOf("") }
     var viewing by remember { mutableStateOf<String?>(null) }
+    var viewingMsg by remember { mutableStateOf<PesuMessageDto?>(null) }  // the message it's in (Forward from the viewer)
     var menu by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
+    var gifFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
+    
+    var locating by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
     var confirmHide by remember { mutableStateOf(false) }
     val recorder = remember { VoiceRecorder(context) }
     var recording by remember { mutableStateOf(false) }
     var recordMs by remember { mutableLongStateOf(0L) }
     val list = rememberLazyListState()
-    var acting by remember { mutableStateOf<PesuMessageDto?>(null) }  // held: Copy / Edit / Delete
+    var acting by remember { mutableStateOf<PesuMessageDto?>(null) }  // held: react, Reply, Forward, Copy, Edit, Delete, Report
     var editing by remember { mutableStateOf<PesuMessageDto?>(null) }
     var deleting by remember { mutableStateOf<PesuMessageDto?>(null) }
+    var replyTo by remember { mutableStateOf<PesuMessageDto?>(null) }
+    var picking by remember { mutableStateOf<PesuMessageDto?>(null) }  // "+": every emoji
+    var whoFor by remember { mutableStateOf<Long?>(null) }  // who reacted to this message
+    var forwarding by remember { mutableStateOf<PesuMessageDto?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var found by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var foundAt by remember { mutableStateOf(0) }
+    var looking by remember { mutableStateOf(false) }
+    var flashId by remember { mutableStateOf<Long?>(null) }
+    var jumpToLater by remember { mutableStateOf<Long?>(null) }
     fun toast(msg: String?) { msg?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
+    val myCode = Pesu.me?.code.orEmpty()
 
     // Seen here — only while this chat is in front (left in the background, new messages still notify): its
     // notification goes, and the app icon's count with it, even if the notification wasn't tapped.
     val inFront = rememberInFront()
-    LaunchedEffect(thread.messages.size, inFront) { if (inFront) com.agani.syncup.push.ChatNotices.clearTalk(context, thread.chatId) }
+    LaunchedEffect(thread.messages.size, inFront) {
+        if (inFront) { com.agani.syncup.push.ChatNotices.clearTalk(context, thread.chatId); com.agani.syncup.push.ChatNotices.clearReacted(context, thread.chatId) }
+    }
     LaunchedEffect(inFront) { Pesu.showingChat = if (inFront) thread.chatId else 0L }
 
     val c = thread.chat
@@ -763,6 +890,7 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
             val now = com.agani.syncup.live.Live.who("pesu:${peer.code}")?.isNotEmpty() == true
             if (online && !now) wentAt = System.currentTimeMillis()
             online = now
+            TalkPresence.online[peer.code] = now
             delay(10_000)
         }
     }
@@ -787,6 +915,11 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
         lastTheirs = theirLast
     }
     LaunchedEffect(theyType) { if (theyType) online = true }
+    // Opened from a search result: straight to that message.
+    LaunchedEffect(thread.loaded) {
+        val j = Pesu.pendingJump
+        if (thread.loaded && j != null && j.first == "chat:${thread.chatId}") { Pesu.pendingJump = null; jumpToLater = j.second }
+    }
     val rows = thread.messages.map { TalkRow(thread.rowKey(it), it.mine, it.atMs, it, null) } +
         thread.pending.map { TalkRow("p${it.key}", true, it.atMs, null, it) }
     LaunchedEffect(rows.lastOrNull()?.key, theyType) { if (list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0) }
@@ -795,15 +928,51 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
             .collect { (last, total) -> if (last != null && total > 0 && last >= total - 2 && thread.hasMore) thread.loadOlder() }
     }
 
-    fun sendMedia(kind: String, uri: android.net.Uri?, file: java.io.File?) {
-        val caption = if (kind == "audio") "" else draft
-        if (kind != "audio") draft = ""
-        scope.launch { thread.sendMedia(kind, uri, file, caption)?.let { toast(it); if (draft.isEmpty()) draft = caption } }
+    // Go to a message (a quote tapped, a search result): fetched from it to the newest when it isn't here, scrolled
+    // to, and it flashes.
+    fun jumpTo(id: Long) {
+        scope.launch {
+            if (!thread.jumpTo(id)) { toast("That message isn't there any more."); return@launch }
+            val i = thread.messages.indexOfFirst { it.id == id }
+            if (i < 0) return@launch
+            val index = thread.pending.size + (thread.messages.lastIndex - i) + (if (theyType) 1 else 0)
+            runCatching { list.scrollToItem(index, -200) }
+            flashId = null
+            delay(50)
+            flashId = id
+        }
+    }
+    LaunchedEffect(jumpToLater) { jumpToLater?.let { jumpToLater = null; jumpTo(it) } }
+    // Search inside the chat (on the server): the matches newest first; ↑ goes older.
+    LaunchedEffect(query, searching) {
+        if (!searching) return@LaunchedEffect
+        val q = query.trim()
+        if (q.length < 2) { found = emptyList(); return@LaunchedEffect }
+        delay(400)
+        looking = true
+        thread.search(q).onSuccess { ids ->
+            found = ids
+            foundAt = 0
+            ids.firstOrNull()?.let { jumpTo(it) }
+        }.onFailure { toast(it.message) }
+        looking = false
+    }
+
+    fun sendMedia(kind: String, uri: android.net.Uri?, file: java.io.File?, gif: Boolean = false) {
+        // Words typed go with any attachment; a voice note (recorded [file]) is sent on its own.
+        val voice = kind == "audio" && file != null
+        val caption = if (voice) "" else draft
+        if (!voice) draft = ""
+        val answering = replyTo
+        replyTo = null
+        scope.launch { thread.sendMedia(kind, uri, file, caption, answering, gif)?.let { toast(it); if (draft.isEmpty()) draft = caption } }
     }
     val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val mime = context.contentResolver.getType(uri).orEmpty()
-            sendMedia(if (mime.startsWith("video/")) "video" else "image", uri, null)
+            // A GIF stays moving: it goes as a GIF (stored as MP4), not squeezed into a still photo.
+            if (mime == "image/gif") sendMedia("image", uri, null, gif = true)
+            else sendMedia(if (mime.startsWith("video/")) "video" else "image", uri, null)
         }
     }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) sendMedia("audio", uri, null) }
@@ -827,7 +996,12 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
             lastSeen > 0 -> "Last seen " + seenText(lastSeen)
             else -> peer.syncId.takeIf { peer.name.isNotBlank() }
         }
-        ChatTopBar(
+        if (searching) ChatSearchBar(
+            query = query, onQuery = { query = it }, at = foundAt, count = found.size, searching = looking,
+            onOlder = { if (foundAt < found.size - 1) { foundAt++; jumpTo(found[foundAt]) } },
+            onNewer = { if (foundAt > 0) { foundAt--; jumpTo(found[foundAt]) } },
+            onClose = { searching = false; query = ""; found = emptyList() },
+        ) else ChatTopBar(
             title = peer.label.ifBlank { "Chat" }, subtitle = subtitle, highlight = theyType, onBack = onBack,
             avatar = {
                 Box {
@@ -838,6 +1012,7 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                 }
             },
         ) {
+            if (c != null) BarIcon(Icons.Rounded.Search, "Search this chat") { searching = true }
             if (c != null) Box {
                 BarIcon(Icons.Rounded.MoreVert, "More") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -889,10 +1064,11 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                             val m = r.msg
                             val pd = r.pending
                             val md = m?.media?.takeIf { it.url.isNotBlank() }
+                            val place = if (md == null) TalkLocation.parse(m?.text ?: pd?.text) else null  // 📍 a location message
                             Column(Modifier.animateItem()) {
                                 if (older == null || !chatSameDay(older.atMs, r.atMs)) ChatDateChip(chatDay(r.atMs))
                                 ChatBubble(
-                                    text = m?.text ?: pd?.text.orEmpty(),
+                                    text = place?.caption ?: (m?.text ?: pd?.text.orEmpty()),
                                     mine = r.mine,
                                     time = chatTime(r.atMs),
                                     firstOfRun = older == null || !sameRun(older.mine, older.atMs, r.mine, r.atMs),
@@ -905,11 +1081,31 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                                     onRetry = if (pd != null) { { scope.launch { toast(thread.retry(pd)) } } } else null,
                                     edited = m?.edited == true,
                                     onLongPress = if (m != null) { { acting = m } } else null,
-                                    media = { fg ->
-                                        if (md != null) TalkMedia(md, fg, onPicture = { viewing = it }, onVideo = { url ->
-                                            runCatching { context.startActivity(VideoPlayerActivity.intent(context, url, "Talk video", VideoPlayerActivity.OPENED_FROM_APP)) }
-                                        })
+                                    quote = (m?.reply ?: pd?.replyTo?.let { quoteOf(it) })?.let { q ->
+                                        { fg ->
+                                            ReplyQuote(
+                                                who = if (q.mine) "You" else peer.label, line = quoteLine(q), thumb = quoteThumb(q), gone = q.gone,
+                                                fg = fg, accent = if (r.mine) fg else cs.primary, onClick = { jumpTo(q.id) },
+                                            )
+                                        }
                                     },
+                                    reactions = m?.reactions.orEmpty().map { ReactionChip(it.emoji, it.who.size, myCode in it.who) },
+                                    onReactions = { whoFor = m?.id },
+                                    onSwipeReply = if (m != null && canWrite) { { replyTo = m } } else null,
+                                    highlight = m != null && m.id == flashId,
+                                    marked = if (searching) query else null,
+                                    note = if (m?.peerDeleted == true) "Deleted by ${peer.label}" else null,
+                                    onLink = { openInSyncUp(context, it) },
+                                    below = { fg ->
+                                        if (m != null && md == null && place == null) LinkCard(m.text, fg, onOpen = { openInSyncUp(context, it) }, onPicture = { viewing = it; viewingMsg = m },
+                                            onVideo = { url -> playVideo(context, url) })
+                                    },
+                                    media = { fg ->
+                                        if (place != null) LocationCard(place.lat, place.lng, fg, r.mine, onLongPress = if (m != null) { { acting = m } } else null)
+                                        else if (md != null) TalkMedia(md, fg, onPicture = { viewing = it; viewingMsg = m }, onVideo = { url -> playVideo(context, url) },
+                                            onLongPress = if (m != null) { { acting = m } } else null)
+                                    },
+                                    tint = mediaTint(md),
                                 )
                             }
                         }
@@ -967,13 +1163,17 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                         scope.launch { toast(thread.edit(changing, text)) }
                     } else if (text.isNotEmpty()) {
                         draft = ""
-                        val queued = thread.queue(text)  // on screen at once
+                        val queued = thread.queue(text, replyTo)  // on screen at once
+                        replyTo = null
                         scope.launch { thread.deliver(queued)?.let { toast(it) } }
                         scope.launch { list.animateScrollToItem(0) }
                     }
                 },
                 editing = editing != null,
                 onCancelEdit = { editing = null; draft = "" },
+                replyTitle = replyTo?.let { if (it.mine) "Replying to yourself" else "Replying to ${peer.label}" },
+                replyLine = replyTo?.let { Pesu.preview(it) }.orEmpty(),
+                onCancelReply = { replyTo = null },
                 enabled = thread.loaded,
                 emptyIcon = Icons.Rounded.Mic, emptyLabel = "Record a voice note", onEmpty = { startRecording() },
                 leading = {
@@ -986,11 +1186,19 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                             DropdownMenuItem(text = { Text("Video") }, leadingIcon = { Icon(Icons.Rounded.Videocam, null) }, onClick = {
                                 attach = false; pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                             })
+                            // GIF (user, 11 Dec 2026): Giphy / Tenor on a screen of its own (not a browser tab) — tap a GIF to send it here.
+                            DropdownMenuItem(text = { Text("GIF") }, leadingIcon = { Icon(Icons.Rounded.Gif, null) }, onClick = {
+                                attach = false; gifFor = com.agani.syncup.pesu.TalkTarget(chat = thread.chatId, title = peer.label)
+                            })
                             DropdownMenuItem(text = { Text("Audio file") }, leadingIcon = { Icon(Icons.Rounded.AudioFile, null) }, onClick = {
                                 attach = false; pickAudio.launch("audio/*")
                             })
                             DropdownMenuItem(text = { Text("Any file") }, leadingIcon = { Icon(Icons.Rounded.AttachFile, null) }, onClick = {
                                 attach = false; pickFile.launch("*/*")
+                            })
+                            // Location (user, 11 Dec 2026): for now, where I am right now — the coordinates, once.
+                            DropdownMenuItem(text = { Text("Location") }, leadingIcon = { Icon(Icons.Rounded.LocationOn, null) }, onClick = {
+                                attach = false; locating = true
                             })
                         }
                     }
@@ -1020,13 +1228,50 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
         dismissButton = { TextButton(onClick = { confirmHide = false }) { Text("Cancel") } },
     )
     acting?.let { m ->
-        MessageActions(
-            text = m.text, canEdit = m.mine && m.text.isNotBlank(), canDelete = m.mine,
-            onEdit = { editing = m; draft = m.text }, onDelete = { deleting = m }, onDismiss = { acting = null },
+        MessageMenu(
+            text = m.text,
+            myEmoji = m.reactions?.firstOrNull { myCode in it.who }?.emoji,
+            onReact = if (canWrite) { { e -> scope.launch { toast(thread.react(m, e)) } } } else null,
+            onMoreEmoji = { picking = m },
+            onReply = if (canWrite) { { replyTo = m; editing = null } } else null,
+            onForward = { forwarding = m },
+            onEdit = if (m.mine && m.text.isNotBlank() && canWrite) { { editing = m; replyTo = null; draft = m.text } } else null,
+            // Theirs too (user, 11 Dec 2026): off my side only; they see "Deleted by …".
+            onDelete = { deleting = m },
+            deleteLabel = if (m.mine) "Delete for everyone" else "Delete for me",
+            onReport = if (!m.mine) { { reporting = true } } else null,
+            onDismiss = { acting = null },
         )
     }
-    deleting?.let { m -> DeleteMessageDialog(onDelete = { scope.launch { toast(thread.delete(m)) } }, onDismiss = { deleting = null }) }
-    viewing?.let { url -> PictureViewer(url) { viewing = null } }
+    picking?.let { m -> EmojiPickerSheet(onPick = { e -> scope.launch { toast(thread.react(m, e)) } }, onDismiss = { picking = null }) }
+    whoFor?.let { id ->
+        val m = thread.messages.firstOrNull { it.id == id }
+        if (m == null || m.reactions.isNullOrEmpty()) whoFor = null
+        else WhoReactedSheet(
+            rows = m.reactions.flatMap { r -> r.who.map { code -> WhoReacted(r.emoji, if (code == myCode) "You" else peer.label, code == myCode) } },
+            onRemoveMine = { m.reactions.firstOrNull { myCode in it.who }?.let { r -> scope.launch { toast(thread.react(m, r.emoji)) } } },
+            onDismiss = { whoFor = null },
+        )
+    }
+    // The words typed (and the reply being written) go with the GIF (user, 11 Dec 2026).
+    gifFor?.let { t -> GifPickScreen(t, onClose = { gifFor = null }, caption = draft, replyTo = replyTo?.id, onSent = { draft = ""; replyTo = null }) }
+    if (locating) LocationSendSheet(peer.label, caption = draft, onSend = { t ->
+        val queued = thread.queue(t, replyTo)
+        replyTo = null
+        draft = ""
+        scope.launch { thread.deliver(queued)?.let { toast(it) } }
+    }, onDismiss = { locating = false })
+    forwarding?.let { m -> ForwardSheet(m, fromChat = thread.chatId, fromGroup = null, onDismiss = { forwarding = null }) }
+    deleting?.let { m -> DeleteMessageDialog(onDelete = { scope.launch { toast(thread.delete(m)) } }, onDismiss = { deleting = null },
+        theirsFrom = if (m.mine) null else peer.label) }
+    viewing?.let { url ->
+        val vm = viewingMsg
+        val md = vm?.media?.takeIf { it.url.isNotBlank() }
+        val ratio = if ((md?.width ?: 0) > 0 && (md?.height ?: 0) > 0) md!!.width!!.toFloat() / md.height!! else 1f
+        // Forward from here too (user, 11 Dec 2026): photos, GIFs, any picture in a message.
+        com.agani.syncup.chat.PictureViewer(url, onClose = { viewing = null; viewingMsg = null }, gif = md?.gif == true, video = md?.kind == "video",
+            ratio = ratio, onForward = vm?.let { msg -> { viewing = null; viewingMsg = null; forwarding = msg } })
+    }
 }
 
 /** "just now", "5 min ago", "yesterday 9:40 pm"… */
@@ -1043,21 +1288,70 @@ private fun seenText(ms: Long): String {
 
 private const val PENDING = 3
 
-/** A message's photo, video (with its length and ▶), file or voice note. */
+/** Play a video (a message's, or a link's) in SyncUp's player. */
+internal fun playVideo(context: android.content.Context, url: String) {
+    runCatching { context.startActivity(VideoPlayerActivity.intent(context, url, "Talk video", VideoPlayerActivity.OPENED_FROM_APP)) }
+}
+
+/** A message as a quote (my own reply, still sending). */
+internal fun quoteOf(m: PesuMessageDto): PesuQuoteDto = PesuQuoteDto(
+    id = m.id, mine = m.mine, code = m.from?.code.orEmpty(), name = m.from?.name.orEmpty(), text = m.text, kind = m.media?.kind,
+    gif = m.media?.gif == true, url = m.media?.url?.takeIf { m.media.kind == "image" || m.media.kind == "video" }, file = m.media?.name, seconds = m.media?.seconds,
+)
+
+/** The quote's one line: its words, or what it was ("📷 Photo", "GIF", "🎤 Voice note 0:12"…). */
+internal fun quoteLine(q: PesuQuoteDto): String = when {
+    q.text.isNotBlank() -> q.text
+    q.gif -> "GIF"
+    q.kind == "image" -> "📷 Photo"
+    q.kind == "video" -> "🎬 Video" + (q.seconds?.let { " " + seconds(it) } ?: "")
+    q.kind == "audio" -> "🎤 Voice note" + (q.seconds?.let { " " + seconds(it) } ?: "")
+    q.kind == "file" -> "📄 " + (q.file ?: "File")
+    else -> "Message"
+}
+
+/** A small picture for a quote of a photo or video. */
+internal fun quoteThumb(q: PesuQuoteDto): String? = q.url?.takeIf { it.isNotBlank() && (q.kind == "image" || q.kind == "video") }
+    ?.let { cloudSized(it, 120, frame = q.kind == "video") }
+
+/** A message's photo, video (with its length and ▶), file or voice note — a GIF moves by itself. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun TalkMedia(md: PesuMediaDto, fg: Color, onPicture: (String) -> Unit, onVideo: (String) -> Unit) {
+internal fun TalkMedia(md: PesuMediaDto, fg: Color, onPicture: (String) -> Unit, onVideo: (String) -> Unit, onLongPress: (() -> Unit)? = null) {
     val ratio = if ((md.width ?: 0) > 0 && (md.height ?: 0) > 0) md.width!!.toFloat() / md.height!! else 1f
+    val size = Modifier.width(240.dp).aspectRatio(ratio.coerceIn(0.5f, 2f))
+    // Tap: open it. Hold: the message's menu — react, reply, forward, delete (user, 11 Dec 2026: on the picture too, not
+    // only the strip under it). A layer on top, so the GIF player underneath can't swallow the touch.
+    @Composable
+    fun Pictured(tap: () -> Unit, content: @Composable () -> Unit) {
+        Box(size) {
+            content()
+            Box(Modifier.matchParentSize().combinedClickable(onClickLabel = "Open", onLongClickLabel = "Message options", onLongClick = onLongPress, onClick = tap))
+        }
+    }
+    if (md.gif && md.kind == "image") {
+        Pictured({ onPicture(md.url) }) { com.agani.syncup.ui.AnimatedGif(md.url, Modifier.fillMaxSize()) }
+        return
+    }
+    if (md.gif && md.kind == "video") {
+        // Stored before the server converted GIFs: Cloudinary hands out the MP4 when the link asks for it.
+        val mp4 = if (md.url.contains("/video/upload/") && md.url.endsWith(".gif")) md.url.dropLast(4) + ".mp4" else md.url
+        Pictured({ onPicture(mp4) }) { com.agani.syncup.ui.GifVideo(mp4, Modifier.fillMaxSize()) }
+        return
+    }
     when (md.kind) {
-        "image" -> AsyncImage(model = cloudSized(md.url, 600), contentDescription = "Photo", contentScale = ContentScale.Crop,
-            modifier = Modifier.width(240.dp).aspectRatio(ratio.coerceIn(0.5f, 2f)).clickable { onPicture(md.url) })
-        "video" -> Box(Modifier.width(240.dp).aspectRatio(ratio.coerceIn(0.5f, 2f)).background(Color.Black).clickable { onVideo(md.url) },
-            contentAlignment = Alignment.Center) {
-            AsyncImage(model = cloudSized(md.url, 600, frame = true), contentDescription = "Video", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.PlayArrow, "Play the video", tint = Color.White, modifier = Modifier.size(30.dp))
+        "image" -> Pictured({ onPicture(md.url) }) {
+            AsyncImage(model = cloudSized(md.url, 600), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+        "video" -> Pictured({ onVideo(md.url) }) {
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                AsyncImage(model = cloudSized(md.url, 600, frame = true), contentDescription = "Video", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.PlayArrow, "Play the video", tint = Color.White, modifier = Modifier.size(30.dp))
+                }
+                Text(seconds(md.seconds), color = Color.White, fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .55f)).padding(horizontal = 5.dp))
             }
-            Text(seconds(md.seconds), color = Color.White, fontSize = 12.sp,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .55f)).padding(horizontal = 5.dp))
         }
         "file" -> FileRow(md, fg)
         else -> VoiceRow(md, fg)

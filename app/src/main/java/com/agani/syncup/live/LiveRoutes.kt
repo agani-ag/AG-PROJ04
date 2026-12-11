@@ -98,6 +98,15 @@ object LiveRoutes {
                             return@on  // read receipts change nothing else
                         }
                         if (what == "deleted") Pesu.deleted(chatId, m.data.optLong("id"))
+                        if (what == "peer_deleted") {
+                            Pesu.peerDeleted(chatId, m.data.optLong("id"))
+                            return@on  // my message stays, marked — nothing else changes
+                        }
+                        if (what == "reacted") {
+                            Pesu.reacted(chatId, m.data.optLong("id"), reactionsJson(m.data.optJSONArray("reactions")))
+                            if (Pesu.showingChat == 0L) Pesu.ping()  // the list's "reacted ❤️ to …" line
+                            return@on
+                        }
                         if (what == "edited" || what == "deleted") {
                             if (Pesu.showingChat == 0L) Pesu.ping()  // the list's last message may have changed
                             return@on
@@ -118,6 +127,10 @@ object LiveRoutes {
                                 runCatching { gson.fromJson(o.toString(), PesuMessageDto::class.java) }.getOrNull()?.let { Pesu.groupIncoming(groupId, it) }
                             }
                             "deleted" -> Pesu.groupDeleted(groupId, m.data.optLong("id"))
+                            "reacted" -> {
+                                Pesu.groupReacted(groupId, m.data.optLong("id"), reactionsJson(m.data.optJSONArray("reactions")))
+                                return@on
+                            }
                             "seen" -> {
                                 Pesu.groupSeen(groupId, m.data.optLong("account"), m.data.optLong("upto"))
                                 return@on  // read marks change nothing else
@@ -165,3 +178,7 @@ object LiveRoutes {
         }
     }
 }
+
+/** A message's reactions, as the server sends them live. */
+private fun reactionsJson(a: org.json.JSONArray?): List<com.agani.syncup.pesu.PesuReactionDto> =
+    a?.let { runCatching { com.google.gson.Gson().fromJson(it.toString(), Array<com.agani.syncup.pesu.PesuReactionDto>::class.java).toList() }.getOrNull() }.orEmpty()

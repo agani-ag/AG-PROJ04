@@ -1239,7 +1239,7 @@ class MainActivity : FragmentActivity() {
                                 signupEnabled = false,
                                 privacyUrl = privacyUrl,
                                 onLogin = { mode, login, password -> vm.login(mode, login.trim(), password) },
-                                onSignup = { _, _, _, _ -> },
+                                onSignup = { _, _, _, _, _ -> },
                                 onClearError = { vm.clearError() },
                             )
                         },
@@ -1499,7 +1499,7 @@ class MainActivity : FragmentActivity() {
                                 onSignIn = { showLogin = true },
                                 onDismissSignIn = { showLogin = false },
                                 onLogin = { mode, login, password -> vm.login(mode, login.trim(), password) },
-                                onSignup = { name, email, phone, password -> vm.signup(name, email, phone, password) },
+                                onSignup = { name, email, phone, password, dob -> vm.signup(name, email, phone, password, dob) },
                                 onClearAuthError = { vm.clearError() },
                                 onSignOut = {
                                     tabManager.wipeWork()
@@ -1602,6 +1602,11 @@ class MainActivity : FragmentActivity() {
                         )
                         com.agani.syncup.tools.ToolsPage.PESU -> com.agani.syncup.pesu.PesuScreen(
                             onBack = { toolsPage = null }, start = toolArg, onStartUsed = { toolArg = null },
+                            // "SyncUp Support" among Talk's chats = the chat with admin (signed in, chat on). Support agents
+                            // (accounts the admin assigned to answer chats) don't get it in Talk — they keep their inbox.
+                            support = if (loggedIn && chatEnabled && state.user?.chatAgent != true) com.agani.syncup.pesu.TalkSupport(state.chatUnread) else null,
+                            onOpenSupport = { openChatRequest.value = true },
+                            onSignIn = if (loggedIn) null else ({ showLogin = true }),
                         )
                         com.agani.syncup.tools.ToolsPage.REMOTE -> com.agani.syncup.devices.DevicesScreen(onBack = { toolsPage = null })
                         com.agani.syncup.tools.ToolsPage.PEOPLE -> com.agani.syncup.people.PeopleScreen(
@@ -1669,7 +1674,7 @@ class MainActivity : FragmentActivity() {
                         signupEnabled = signupEnabled,
                         privacyUrl = privacyUrl,
                         onLogin = { mode, login, password -> vm.login(mode, login.trim(), password) },
-                        onSignup = { name, email, phone, password -> vm.signup(name, email, phone, password) },
+                        onSignup = { name, email, phone, password, dob -> vm.signup(name, email, phone, password, dob) },
                         onClearError = { vm.clearError() },
                     )
                 }

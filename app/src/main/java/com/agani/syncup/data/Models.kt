@@ -28,6 +28,10 @@ data class SignupRequest(
     @SerializedName("accept_privacy") val acceptPrivacy: Boolean,
     @SerializedName("device_id") val deviceId: String? = null,
     @SerializedName("app_version") val appVersion: String? = null,
+    /** "2001-04-23" (11 Dec 2026: asked at sign-up; 18+ opens Talk straight in). */
+    @SerializedName("date_of_birth") val dateOfBirth: String? = null,
+    /** The sign-up tick also agrees to the Talk rules. */
+    @SerializedName("talk_rules") val talkRules: Boolean? = null,
 )
 
 // Gson skips Kotlin defaults, so every field newer than v5 is nullable (older saved sessions lack them).
@@ -429,7 +433,15 @@ data class ActionRespondRequest(val value: String)
 data class SimpleOk(val success: Boolean = false)
 
 /** Response of GET chat/unread — count of unread admin messages (drives the chat badge). */
-data class ChatUnreadResponse(val count: Int = 0)
+data class ChatUnreadResponse(val count: Int = 0, val last: ChatLastDto? = null)
+
+/** The chat with admin's newest message (Talk lists "SyncUp Support" by it). [sender]: "user" or "admin". */
+data class ChatLastDto(
+    val body: String = "",
+    val sender: String = "user",
+    val image: Boolean = false,
+    @com.google.gson.annotations.SerializedName("at_ms") val atMs: Long = 0,
+)
 
 /** A reminder authored on the server, fired locally on the device via AlarmManager. */
 data class ReminderDto(

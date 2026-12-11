@@ -41,7 +41,30 @@ data class PesuMediaDto(
     /** A file: its name and size. */
     val name: String? = null,
     val bytes: Long? = null,
+    /** A GIF: a picture that moves (sent as it is), or an MP4 that plays like one (looped, silent, no controls). */
+    val gif: Boolean = false,
 )
+
+/**
+ * The message a reply answers, shown as a quote in the bubble (tap = jump to it). [gone]: "deleted" or "unavailable"
+ * (then only [id] is set). [mine]: I wrote the original.
+ */
+data class PesuQuoteDto(
+    val id: Long = 0,
+    val gone: String? = null,
+    val mine: Boolean = false,
+    val code: String = "",
+    val name: String = "",
+    val text: String = "",
+    val kind: String? = null,
+    val gif: Boolean = false,
+    val url: String? = null,
+    val file: String? = null,
+    val seconds: Double? = null,
+)
+
+/** One emoji on a message and who put it there (their Talk IDs, oldest first). */
+data class PesuReactionDto(val emoji: String = "", val who: List<String> = emptyList())
 
 data class PesuMessageDto(
     val id: Long = 0,
@@ -54,6 +77,11 @@ data class PesuMessageDto(
     /** A group chat's message (Talk → Groups): who sent it (their People name), and whether I blocked them. */
     val from: PesuFromDto? = null,
     val blocked: Boolean = false,
+    /** A reply: the message it answers. */
+    val reply: PesuQuoteDto? = null,
+    val reactions: List<PesuReactionDto>? = null,
+    /** Mine, and the other person deleted it on their side (user, 11 Dec 2026): "Deleted by …" under it. */
+    @SerializedName("peer_deleted") val peerDeleted: Boolean = false,
 )
 
 /** Who sent a group chat's message: their account, Talk ID and People name. */
@@ -115,6 +143,37 @@ data class PesuChatDto(
     val unread: Int = 0,
     @SerializedName("at_ms") val atMs: Long = 0,
     @SerializedName("peer_read") val peerRead: Long = 0,
+    /** They reacted to one of my messages after the last message: "Kavi reacted ❤️ to …" (no unread count). */
+    val reacted: PesuReactedDto? = null,
+)
+
+data class PesuReactedDto(
+    val code: String = "",
+    val emoji: String = "",
+    val text: String = "",
+    val kind: String? = null,
+    @SerializedName("at_ms") val atMs: Long = 0,
+)
+
+/** Search across Talk (GET pesu/search): chats by name / ID, group chats by name, and messages. */
+data class PesuSearchResponse(
+    val chats: List<PesuChatDto> = emptyList(),
+    val groups: List<PesuGroupDto> = emptyList(),
+    val messages: List<PesuFoundDto> = emptyList(),
+)
+
+/** A message found by search: in a 1:1 chat ([chat]) or a group chat ([group]). */
+data class PesuFoundDto(
+    val chat: Long? = null,
+    val group: Long? = null,
+    val title: String = "",
+    val id: Long = 0,
+    val text: String = "",
+    val kind: String? = null,
+    val name: String? = null,
+    val mine: Boolean = false,
+    @SerializedName("from_name") val fromName: String = "",
+    @SerializedName("at_ms") val atMs: Long = 0,
 )
 
 data class PesuMeResponse(val me: PesuMeDto? = null, @SerializedName("can_find") val canFind: Boolean = false)
