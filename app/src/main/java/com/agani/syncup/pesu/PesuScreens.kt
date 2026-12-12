@@ -1,5 +1,23 @@
 package com.agani.syncup.pesu
 
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.LockReset
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MarkChatUnread
+import androidx.compose.material.icons.rounded.PersonSearch
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import com.agani.syncup.ui.theme.appCard
+import com.agani.syncup.ui.theme.CardShape
 import androidx.compose.material.icons.rounded.QrCode2
 import android.Manifest
 import android.content.Intent
@@ -53,10 +71,13 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -243,13 +264,28 @@ fun PesuScreen(onBack: () -> Unit, start: String? = null, onStartUsed: () -> Uni
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
     var openGroup by rememberSaveable { mutableStateOf<Long?>(null) }
     LaunchedEffect(start) {
-        if (start != null && start.startsWith("group:")) {
+        if (start == "web") {
+            open = null; openGroup = null; Pesu.showLinked = true  // "Not you?" after a browser was linked
+        } else if (start != null && start.startsWith("group:")) {
             start.removePrefix("group:").toLongOrNull()?.let { open = null; openGroup = it }
         } else start?.removePrefix("chat:")?.toLongOrNull()?.let { openGroup = null; open = it }
-        if (start != null) onStartUsed()
+        if (start != null) { Pesu.showSettings = false; onStartUsed() }
     }
     LaunchedEffect(Unit) { Pesu.loadMe(context) }
     val scope = rememberCoroutineScope()
+    // Locked chats close again when Talk is left, or after a minute away from the app (a photo picker doesn't count).
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        var awayAt = 0L
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) awayAt = System.currentTimeMillis()
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_START && awayAt > 0 && System.currentTimeMillis() - awayAt > 60_000) {
+                TalkLock.close(); Pesu.showLocked = false
+            }
+        }
+        lifecycle.addObserver(watch)
+        onDispose { lifecycle.removeObserver(watch); TalkLock.close(); Pesu.showLocked = false }
+    }
 
     val me = Pesu.me
     if (!Pesu.enabled) {
@@ -285,6 +321,15 @@ private fun PesuPages(
         }
         me == null || !me.agreed -> Welcome(onBack, me)
         me.banned -> Banned(onBack)
+        // Talk → Linked devices: Talk on a computer's browser (TalkWebUi.kt).
+        Pesu.showLinked -> {
+            BackHandler { Pesu.showLinked = false }
+            LinkedDevicesPage(onBack = { Pesu.showLinked = false })
+        }
+        // Talk → ⚙: a page, not a sheet (user, 12 Dec 2026). Linked devices opens over it; Back returns here.
+        Pesu.showSettings -> TalkSettingsPage(onBack = { Pesu.showSettings = false })
+        // A locked chat (from a notification, or after Talk was left): the PIN / fingerprint first (TalkLock).
+        open != null && !TalkLock.open && lockedOrUnknown(open) -> LockedGate(open, onBack = { setOpen(null) })
         open != null -> {
             val id = open
             val thread = remember(id) { PesuThread(context, id, (Pesu.chats + Pesu.requests).firstOrNull { it.id == id }) }
@@ -299,7 +344,71 @@ private fun PesuPages(
             GroupChatScreen(thread, onBack = { setOpenGroup(null); scope.launch { Pesu.refreshGroups(context) } },
                 onPrivate = { setOpenGroup(null); setOpen(it) })
         }
+        Pesu.showLocked && TalkLock.open -> {
+            BackHandler { Pesu.showLocked = false }
+            LockedChatsPage(onBack = { Pesu.showLocked = false }, onOpen = { setOpen(it) })
+        }
         else -> Home(onBack, onOpen = { setOpen(it) }, onOpenGroup = { setOpenGroup(it) })
+    }
+}
+
+/** A chat id that's locked, or not in the list yet (a notification before the list came): ask before showing it. */
+@Composable
+private fun lockedOrUnknown(id: Long): Boolean {
+    val c = (Pesu.chats + Pesu.requests).firstOrNull { it.id == id }
+    return c == null && !Pesu.chatsLoaded || c?.locked == true
+}
+
+/** A locked chat opened from outside (a notification): the PIN / fingerprint, then the chat. */
+@Composable
+private fun LockedGate(id: Long, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var asking by remember { mutableStateOf(false) }
+    LaunchedEffect(id) { if (!Pesu.chatsLoaded) Pesu.refresh(context); asking = true }
+    BackHandler(onBack = onBack)
+    Gate(onBack) {
+        if (!Pesu.chatsLoaded) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        else EmptyState(Icons.Rounded.Lock, "Locked chat", "Open it with your Talk chat PIN or fingerprint.", action = "Open", onAction = { asking = true })
+    }
+    if (asking && Pesu.chatsLoaded) UnlockDialog(onDismiss = { asking = false }, onOpen = { asking = false })
+}
+
+/** The row that appears on top of the chats after pulling down: "Locked chats". */
+@Composable
+private fun LockedChatsRow(onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val unread = (Pesu.chats + Pesu.requests).any { it.locked && it.unread > 0 }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Box(Modifier.size(44.dp).clip(CircleShape).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Lock, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text("Locked chats", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(if (unread) "New messages" else "Open with your PIN or fingerprint", fontSize = 14.sp, color = cs.onSurfaceVariant)
+        }
+        if (unread) Box(Modifier.size(10.dp).clip(CircleShape).background(cs.primary))
+    }
+}
+
+/** Talk → Locked chats, once opened: the chats hidden from the list. "Lock" (or leaving Talk) closes them again. */
+@Composable
+private fun LockedChatsPage(onBack: () -> Unit, onOpen: (Long) -> Unit) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    Polling(8_000) { Pesu.refresh(context) }
+    val list = (Pesu.chats + Pesu.requests).filter { it.locked }
+    Column(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        ToolTopBar("Locked chats", onBack) {
+            BarIcon(Icons.Rounded.Lock, "Lock now") { TalkLock.close(); onBack() }
+        }
+        if (list.isEmpty()) EmptyState(Icons.Rounded.Lock, "No locked chats", "Open a chat, tap ⋮, then Lock chat. It moves here.")
+        else LazyColumn(contentPadding = PaddingValues(bottom = 40.dp)) {
+            items(list, key = { it.id }) { c -> ChatRow(c) { onOpen(c.id) } }
+            item(key = "note") {
+                Text("These chats don't show in your list, and their notifications say only \"You got 1 new message\".",
+                    fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(20.dp))
+            }
+        }
     }
 }
 
@@ -409,9 +518,25 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
     var tab by rememberSaveable { mutableStateOf(0) }
     var newChat by remember { mutableStateOf(false) }
     var newChatCode by remember { mutableStateOf("") }
-    var settings by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     var searchAll by rememberSaveable { mutableStateOf(false) }
+    // Locked chats (TalkLock): nothing shows until the list is pulled down (or the PIN is typed in search).
+    var revealLocked by remember { mutableStateOf(false) }
+    var unlocking by remember { mutableStateOf(false) }
+    val hasLocked = (Pesu.chats + Pesu.requests).any { it.locked }
+    val pullDown = with(LocalDensity.current) { 110.dp.toPx() }
+    val pull = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            var pulled = 0f
+            override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset,
+                                      source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                if (available.y > 0f) { pulled += available.y; if (pulled > pullDown) { revealLocked = true; pulled = 0f } } else if (available.y < 0f) pulled = 0f
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity { pulled = 0f; return androidx.compose.ui.unit.Velocity.Zero }
+        }
+    }
+    fun openLocked() { if (TalkLock.open) Pesu.showLocked = true else unlocking = true }
     val support = LocalTalkHost.current.support
     val onOpenSupport = LocalTalkHost.current.onOpenSupport
     // Someone's Pesu ID from a QR / link: New chat, filled in.
@@ -443,6 +568,7 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
             onBack = { searchAll = false },
             onOpenChat = { id, msg -> searchAll = false; Pesu.pendingJump = msg?.let { "chat:$id" to it }; onOpen(id) },
             onOpenGroup = { id, msg -> searchAll = false; Pesu.pendingJump = msg?.let { "group:$id" to it }; onOpenGroup(id) },
+            onLocked = { searchAll = false; Pesu.showLocked = true },
         )
         return
     }
@@ -450,7 +576,7 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             ToolTopBar("Talk", onBack) {
                 BarIcon(Icons.Rounded.Search, "Search Talk") { searchAll = true }
-                BarIcon(Icons.Rounded.Settings, "Talk settings") { settings = true }
+                BarIcon(Icons.Rounded.Settings, "Talk settings") { Pesu.showSettings = true }
             }
             // ---- my ID
             Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
@@ -495,7 +621,8 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                val rows = if (tab == 0) Pesu.chats else Pesu.requests
+                val rows = (if (tab == 0) Pesu.chats else Pesu.requests).filter { !it.locked }
+                val lockedRow = tab == 0 && revealLocked && hasLocked
                 // "SyncUp Support" is just a chat (user, 11 Dec 2026): among the others, by its newest message.
                 val supportLast = Pesu.support?.last
                 val supportAt = supportLast?.atMs ?: 0L
@@ -533,10 +660,18 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
                     firstLoad && rows.isEmpty() && error == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     rows.isEmpty() && error != null -> EmptyState(Icons.Rounded.ErrorOutline, "Can't load your chats", error,
                         action = "Try again", onAction = { scope.launch { error = Pesu.refresh(context) } })
-                    rows.isEmpty() && tab == 0 && support != null -> LazyColumn { item(key = "support") { SupportRow(support, onOpenSupport) } }
+                    rows.isEmpty() && tab == 0 && support != null -> LazyColumn(Modifier.nestedScroll(pull).fillMaxSize()) {
+                        if (lockedRow) item(key = "locked") { LockedChatsRow { openLocked() } }
+                        item(key = "support") { SupportRow(support, onOpenSupport) }
+                    }
+                    rows.isEmpty() && tab == 0 && hasLocked -> LazyColumn(Modifier.nestedScroll(pull).fillMaxSize()) {
+                        if (lockedRow) item(key = "locked") { LockedChatsRow { openLocked() } }
+                        else item(key = "empty") { Box(Modifier.fillParentMaxSize()) { EmptyState(Icons.Rounded.Forum, "No chats yet", "Tap + and enter someone's Talk ID, or share yours.") } }
+                    }
                     rows.isEmpty() && tab == 0 -> EmptyState(Icons.Rounded.Forum, "No chats yet", "Tap + and enter someone's Talk ID, or share yours.")
                     rows.isEmpty() -> EmptyState(Icons.Rounded.PersonAddAlt, "No requests", "When someone new asks to chat, it shows here.")
-                    else -> LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+                    else -> LazyColumn(Modifier.nestedScroll(pull), contentPadding = PaddingValues(bottom = 96.dp)) {
+                        if (lockedRow) item(key = "locked") { LockedChatsRow { openLocked() } }
                         rows.forEachIndexed { i, c ->
                             if (i == supportAfter && support != null) item(key = "support") { SupportRow(support, onOpenSupport) }
                             item(key = c.id) { if (tab == 0) ChatRow(c) { onOpen(c.id) } else RequestRow(c, onOpen = { onOpen(c.id) }) }
@@ -553,13 +688,13 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
         ) { Icon(Icons.Rounded.Add, "New chat") }
     }
 
+    if (unlocking) UnlockDialog(onDismiss = { unlocking = false }) { unlocking = false; Pesu.showLocked = true }
     if (newChat) NewChatSheet(initial = newChatCode, onDismiss = { newChat = false; newChatCode = "" },
         onOpened = { newChat = false; newChatCode = ""; onOpen(it) })
     if (showQr) com.agani.syncup.qr.QrDialog(
         "My Talk ID", com.agani.syncup.qr.Qr.PESU, me.code, com.agani.syncup.qr.Qr.syncShown(me.shown),
         "Scan with SyncUp (Talk → + → Scan QR) or any camera to message me.", onDismiss = { showQr = false },
     )
-    if (settings) SettingsSheet(onDismiss = { settings = false })
 }
 
 /** "SyncUp Support" in Talk (user, 11 Dec 2026): the chat with admin, as a Talk chat — [unread] from the admin. */
@@ -669,9 +804,19 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpened: (Long) -> Unit, initia
     val scope = rememberCoroutineScope()
     var byFind by rememberSaveable { mutableStateOf(false) }
     var who by rememberSaveable { mutableStateOf(initial) }
-    var text by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // No message here (user, 12 Dec 2026): find them, open the chat, write there. They hear nothing until the first message.
+    fun go() {
+        if (who.isBlank() || busy) return
+        busy = true
+        error = null
+        scope.launch {
+            val r = if (byFind) Pesu.find(context, who, "") else Pesu.startChat(context, who, "")
+            busy = false
+            r.onSuccess { Pesu.refresh(context); onOpened(it.id) }.onFailure { error = it.message }
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).imePadding()) {
             Text("New chat", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -685,7 +830,9 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpened: (Long) -> Unit, initia
                 singleLine = true,
                 label = { Text(if (byFind) "Their email or phone number" else "Their Talk ID") },
                 placeholder = { Text(if (byFind) "name@example.com or 98765 43210" else "SYNC-ABCD-EFGH") },
-                keyboardOptions = KeyboardOptions(capitalization = if (byFind) KeyboardCapitalization.None else KeyboardCapitalization.Characters),
+                keyboardOptions = KeyboardOptions(capitalization = if (byFind) KeyboardCapitalization.None else KeyboardCapitalization.Characters,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { go() }),
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             )
             if (!byFind) TextButton(onClick = {
@@ -694,102 +841,238 @@ private fun NewChatSheet(onDismiss: () -> Unit, onOpened: (Long) -> Unit, initia
                     if (found != null && found.first != com.agani.syncup.qr.Qr.PESU) { onDismiss(); com.agani.syncup.qr.Qr.open(t); return@scan }
                     who = found?.second ?: com.agani.syncup.qr.Qr.codeOf(t).take(8)
                     error = null
+                    go()  // scanned: straight into the chat
                 }, onError = { error = it })
             }) { Text("Scan their QR code") }
-            if (byFind) Text("They get a request to accept. You only find people who let themselves be found.",
+            Text(if (byFind) "The chat opens. When you send your first message, they get a request to accept. You only find people who let themselves be found."
+                else "The chat opens. They see it when you send your first message.",
                 fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-            OutlinedTextField(
-                value = text, onValueChange = { text = it.take(1000) }, maxLines = 4,
-                label = { Text("Message (optional)") },
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-            )
             error?.let { Text(it, color = cs.error, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp)) }
             Button(
                 enabled = who.isNotBlank() && !busy,
-                onClick = {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        val r = if (byFind) Pesu.find(context, who, text) else Pesu.startChat(context, who, text)
-                        busy = false
-                        r.onSuccess { Pesu.refresh(context); onOpened(it.id) }.onFailure { error = it.message }
-                    }
-                },
+                onClick = { go() },
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp).heightIn(min = 48.dp),
-            ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(if (byFind) "Send request" else "Start chat") }
+            ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(if (byFind) "Find and open chat" else "Open chat") }
         }
     }
 }
 
 // ============================================================================================== settings
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Talk → ⚙: a page of its own (user, 12 Dec 2026), made friendlier the same day: who I am on top (name, Talk ID),
+ * then cards like SyncUp's own Settings — Privacy, Chats, Help, and Delete on its own at the bottom.
+ */
 @Composable
-private fun SettingsSheet(onDismiss: () -> Unit) {
+private fun TalkSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     val me = Pesu.me ?: return
-    var name by remember { mutableStateOf(me.name) }
+    var editName by remember { mutableStateOf(false) }
     var blocked by remember { mutableStateOf<List<PesuPersonDto>?>(null) }
+    var showBlocked by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pinDialog by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+    var bio by remember { mutableStateOf(TalkLock.biometric(context)) }
     fun say(msg: String?) { msg?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
     LaunchedEffect(Unit) { blocked = Pesu.blocked(context).getOrNull() }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp).imePadding()) {
-            Text("Talk settings", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, singleLine = true, label = { Text("Name to show") },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words), modifier = Modifier.weight(1f))
-                TextButton(enabled = name.trim() != me.name, onClick = { scope.launch { say(Pesu.save(context, name = name) ?: "Saved") } }) { Text("Save") }
+    BackHandler(onBack = onBack)
+    remember { com.agani.syncup.ui.ChatPrefs.load(context) }
+
+    Column(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        ToolTopBar("Talk settings", onBack)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 28.dp)) {
+            // ---- me
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().appCard(CardShape)
+                .clickable { editName = true }.padding(16.dp)) {
+                Avatar(PesuPersonDto(code = me.code, name = me.name), 60)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text(me.name.ifBlank { "Add your name" }, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (me.name.isBlank()) cs.primary else cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(com.agani.syncup.qr.Qr.syncShown(me.shown.ifBlank { me.code }), fontSize = 14.sp, color = cs.onSurfaceVariant, fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(top = 2.dp))
+                    Text(if (me.account) "Signed in · your Talk ID" else "Your Talk ID on this phone", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+                IconButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(com.agani.syncup.qr.Qr.syncShown(me.shown.ifBlank { me.code })))
+                    say("Talk ID copied")
+                }) { Icon(Icons.Rounded.ContentCopy, "Copy my Talk ID", tint = cs.onSurfaceVariant) }
+                Icon(Icons.Rounded.Edit, "Change name", tint = cs.primary, modifier = Modifier.size(20.dp))
             }
-            SwitchLine("New people must send a request first", "You choose who gets to chat with you.", me.requestsFirst) {
-                scope.launch { say(Pesu.save(context, requestsFirst = it)) }
-            }
-            if (me.account) SwitchLine("Let people find me by email or phone", "Signed-in people who know them can send you a request.", me.findable) {
-                scope.launch { say(Pesu.save(context, findable = it)) }
-            }
-            remember { com.agani.syncup.ui.ChatPrefs.load(context) }
-            SwitchLine("Enter to send", "The keyboard's Enter key sends your message. Off: Enter starts a new line.",
-                com.agani.syncup.ui.ChatPrefs.enterToSend) { com.agani.syncup.ui.ChatPrefs.setEnterToSend(context, it) }
-            Text("Blocked", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = cs.primary, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
-            val list = blocked
-            when {
-                list == null -> Text("Loading…", fontSize = 14.sp, color = cs.onSurfaceVariant)
-                list.isEmpty() -> Text("No one.", fontSize = 14.sp, color = cs.onSurfaceVariant)
-                else -> list.forEach { p ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Avatar(p, 36)
-                        Text(p.label, fontSize = 15.sp, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+
+            // ---- privacy
+            CardTitle("Privacy")
+            Column(Modifier.fillMaxWidth().appCard(CardShape)) {
+                SettingSwitch(Icons.Rounded.MarkChatUnread, Color(0xFF2563EB), "Requests first",
+                    "New people send a request; you choose who chats with you", me.requestsFirst) {
+                    scope.launch { say(Pesu.save(context, requestsFirst = it)) }
+                }
+                if (me.account) {
+                    CardLine()
+                    SettingSwitch(Icons.Rounded.PersonSearch, Color(0xFF7C3AED), "Findable by email or phone",
+                        "Signed-in people who know them can send you a request", me.findable) {
+                        scope.launch { say(Pesu.save(context, findable = it)) }
+                    }
+                }
+                CardLine()
+                // Battery sharing (TalkBattery, user 12 Dec 2026): on for everyone by default, one switch.
+                SettingSwitch(Icons.Rounded.BatteryChargingFull, Color(0xFF16A34A), "Share my battery",
+                    "People you chat with see your level and when you're charging — nothing else", me.batteryShare != "off") {
+                    scope.launch { say(Pesu.save(context, batteryShare = if (it) "on" else "off")) }
+                }
+                CardLine()
+                val list = blocked
+                SettingLink(Icons.Rounded.Block, Color(0xFFDC2626), "Blocked",
+                    when { list == null -> "Loading…"; list.isEmpty() -> "No one"; list.size == 1 -> "1 person"; else -> "${list.size} people" },
+                    trailing = if (showBlocked) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    enabled = !list.isNullOrEmpty()) { showBlocked = !showBlocked }
+                if (showBlocked) list.orEmpty().forEach { p ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 70.dp, end = 12.dp, top = 2.dp, bottom = 6.dp)) {
+                        Avatar(p, 34)
+                        Text(p.label, fontSize = 15.sp, modifier = Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         TextButton(onClick = {
                             scope.launch { say(Pesu.block(context, p.code, false)); blocked = Pesu.blocked(context).getOrNull() }
                         }) { Text("Unblock") }
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 14.dp))
-            TextButton(onClick = { openPage(context, Pesu.termsUrl, "Talk rules") }, enabled = Pesu.termsUrl.isNotBlank()) { Text("Talk rules") }
-            TextButton(onClick = { openPage(context, Pesu.childSafetyUrl, "Child safety") }, enabled = Pesu.childSafetyUrl.isNotBlank()) { Text("Child safety standards") }
-            TextButton(onClick = { confirmDelete = true }) {
-                Icon(Icons.Rounded.DeleteOutline, null, tint = cs.error, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Delete my Talk ID", color = cs.error)
+
+            // ---- locked chats (TalkLock, user 12 Dec 2026): Talk's own PIN, the fingerprint if wanted, Forgot PIN
+            CardTitle("Locked chats")
+            Column(Modifier.fillMaxWidth().appCard(CardShape)) {
+                SettingLink(Icons.Rounded.Lock, Color(0xFF475569),
+                    if (me.lockPin) "Change chat lock PIN" else "Set a chat lock PIN",
+                    if (me.lockPin) "Only for Talk's locked chats" else "Then lock a chat from its ⋮ menu") { pinDialog = true }
+                if (me.lockPin && TalkLock.canBiometric(context)) {
+                    CardLine()
+                    SettingSwitch(Icons.Rounded.Fingerprint, Color(0xFF16A34A), "Unlock with fingerprint",
+                        "Open locked chats with this phone's fingerprint", bio) { bio = it; TalkLock.setBiometric(context, it) }
+                }
+                if (me.lockPin) {
+                    CardLine()
+                    SettingLink(Icons.Rounded.LockReset, Color(0xFFDC2626), "Forgot PIN?", "Reset it — your locked chats come back to the list") { confirmReset = true }
+                }
             }
+            Text("Locked chats are hidden. Pull down on your chats, or type your PIN in Talk's search, to find them.",
+                fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp))
+
+            // ---- chats
+            CardTitle("Chats")
+            Column(Modifier.fillMaxWidth().appCard(CardShape)) {
+                SettingSwitch(Icons.AutoMirrored.Rounded.Send, Color(0xFF0284C7), "Enter to send",
+                    if (com.agani.syncup.ui.ChatPrefs.enterToSend) "The keyboard's Enter key sends" else "Enter starts a new line",
+                    com.agani.syncup.ui.ChatPrefs.enterToSend) { com.agani.syncup.ui.ChatPrefs.setEnterToSend(context, it) }
+                CardLine()
+                SettingLink(Icons.Rounded.Laptop, Color(0xFF4F46E5), "Linked devices", "Use Talk in a computer's browser") { Pesu.showLinked = true }
+            }
+
+            // ---- help
+            CardTitle("Help")
+            Column(Modifier.fillMaxWidth().appCard(CardShape)) {
+                SettingLink(Icons.Rounded.Gavel, Color(0xFFCA8A04), "Talk rules", "What's allowed in Talk",
+                    trailing = Icons.AutoMirrored.Rounded.OpenInNew, enabled = Pesu.termsUrl.isNotBlank()) { openPage(context, Pesu.termsUrl, "Talk rules") }
+                CardLine()
+                SettingLink(Icons.Rounded.Shield, Color(0xFFDB2777), "Child safety standards", "How Talk keeps young people safe",
+                    trailing = Icons.AutoMirrored.Rounded.OpenInNew, enabled = Pesu.childSafetyUrl.isNotBlank()) { openPage(context, Pesu.childSafetyUrl, "Child safety") }
+            }
+
+            // ---- delete, on its own
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(top = 22.dp).fillMaxWidth().heightIn(min = 56.dp).appCard(CardShape)
+                    .clickable { confirmDelete = true }.padding(horizontal = 16.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, null, tint = cs.error, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Delete my Talk ID", color = cs.error, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            }
+            Text("Deletes every chat you're in, for the other people too.", fontSize = 12.sp, color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
+    if (editName) TalkNameDialog(me.name, onDismiss = { editName = false }) { name ->
+        scope.launch { val err = Pesu.save(context, name = name); say(err ?: "Name saved"); if (err == null) editName = false }
+    }
     if (confirmDelete) DeleteDialog(onDismiss = { confirmDelete = false }) {
-        scope.launch { say(Pesu.deleteMe(context)); onDismiss() }
+        scope.launch { say(Pesu.deleteMe(context)); onBack() }
+    }
+    if (pinDialog) SetPinDialog(hasPin = me.lockPin, onDismiss = { pinDialog = false }) {
+        pinDialog = false
+        say(if (me.lockPin) "PIN changed" else "PIN set. Lock a chat from its ⋮ menu.")
+    }
+    if (confirmReset) AlertDialog(
+        onDismissRequest = { confirmReset = false },
+        title = { Text("Reset your chat lock PIN?") },
+        text = { Text("Every locked chat goes back to your normal chat list, where anyone using this phone can see it. Nothing is deleted. You can set a new PIN after.") },
+        confirmButton = { TextButton(onClick = { confirmReset = false; scope.launch { say(TalkLock.reset(context) ?: "PIN reset. Your chats are back in the list."); bio = false } }) { Text("Reset", color = cs.error) } },
+        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun CardTitle(text: String) {
+    Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 8.dp, top = 22.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun CardLine() {
+    HorizontalDivider(Modifier.padding(start = 70.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+}
+
+/** A round tinted icon, the way SyncUp's Settings and Tools show them. */
+@Composable
+private fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
+    Box(Modifier.size(40.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
     }
 }
 
 @Composable
-private fun SwitchLine(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onChange(!checked) }.padding(vertical = 10.dp)) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, fontSize = 15.sp)
-            Text(sub, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun SettingSwitch(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, sub: String,
+                          checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }
+        .padding(horizontal = 14.dp, vertical = 12.dp)) {
+        RoundIcon(icon, tint)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(sub, fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
+}
+
+@Composable
+private fun SettingLink(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, sub: String,
+                        trailing: androidx.compose.ui.graphics.vector.ImageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        enabled: Boolean = true, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = 14.dp, vertical = 12.dp)) {
+        RoundIcon(icon, tint)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(sub, fontSize = 13.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant)
+        }
+        if (enabled) Icon(trailing, null, tint = cs.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun TalkNameDialog(current: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var name by remember { mutableStateOf(current) }
+    val typed = name.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Name to show in Talk") },
+        text = {
+            OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, singleLine = true, label = { Text("Name") },
+                supportingText = { Text("People you chat with see this name.") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words), modifier = Modifier.fillMaxWidth())
+        },
+        confirmButton = { TextButton(enabled = typed.isNotBlank() && typed != current, onClick = { onSave(typed) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -823,10 +1106,15 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
     var gifFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
+    // 📎 → Cloud (user, 12 Dec 2026): files from the person's own Cloud, copied into the chat by Cloudinary.
+    var cloudFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
     
     var locating by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
+    var setPinFirst by remember { mutableStateOf(false) }
     var confirmHide by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf(false) }  // the person's info page (battery card)
     val recorder = remember { VoiceRecorder(context) }
     var recording by remember { mutableStateOf(false) }
     var recordMs by remember { mutableLongStateOf(0L) }
@@ -990,12 +1278,19 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         val lastSeen = maxOf(peer.lastSeenMs, wentAt)
+        // Their battery (TalkBattery) sits in the bar between Search and ⋮ as an icon + "76%" (user, 12 Dec 2026).
+        val battery = c?.peerBattery.shown()
         val subtitle = when {
             theyType -> if (theyRecord) "recording a voice note…" else "typing…"
-            online || theyType -> if (peer.name.isNotBlank()) "Online · ${peer.syncId}" else "Online"
+            online -> if (peer.name.isNotBlank()) "Online · ${peer.syncId}" else "Online"
             lastSeen > 0 -> "Last seen " + seenText(lastSeen)
             else -> peer.syncId.takeIf { peer.name.isNotBlank() }
         }
+        if (info && c != null) PersonInfoSheet(
+            peer = peer, battery = c.peerBattery,
+            status = if (online) "Online" else if (lastSeen > 0) "Last seen " + seenText(lastSeen) else null,
+            onDismiss = { info = false },
+        )
         if (searching) ChatSearchBar(
             query = query, onQuery = { query = it }, at = foundAt, count = found.size, searching = looking,
             onOlder = { if (foundAt < found.size - 1) { foundAt++; jumpTo(found[foundAt]) } },
@@ -1003,6 +1298,7 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
             onClose = { searching = false; query = ""; found = emptyList() },
         ) else ChatTopBar(
             title = peer.label.ifBlank { "Chat" }, subtitle = subtitle, highlight = theyType, onBack = onBack,
+            onTitle = if (c != null) ({ info = true }) else null,
             avatar = {
                 Box {
                     Avatar(peer, 40)
@@ -1016,11 +1312,34 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
             if (c != null) Box {
                 BarIcon(Icons.Rounded.MoreVert, "More") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    // Their battery, first in ⋮ (user, 12 Dec 2026 — moved out of the bar): the drawn battery + level.
+                    battery?.level?.let { lv ->
+                        DropdownMenuItem(
+                            text = { Text(if (battery.charging) "Charging $lv%" else "$lv%") },
+                            leadingIcon = { BatteryGlyph(lv, battery.charging, width = 24.dp) },
+                            onClick = { menu = false; info = true },
+                        )
+                        HorizontalDivider()
+                    }
                     DropdownMenuItem(text = { Text(if (c.blocked) "Unblock" else "Block") }, leadingIcon = { Icon(Icons.Rounded.Block, null) }, onClick = {
                         menu = false
                         scope.launch { toast(Pesu.block(context, peer.code, !c.blocked)); thread.refresh() }
                     })
+                    // Locked chats (TalkLock): a Talk chat PIN first, then it's out of the list.
+                    DropdownMenuItem(text = { Text(if (c.locked) "Unlock chat" else "Lock chat") },
+                        leadingIcon = { Icon(if (c.locked) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null) }, onClick = {
+                            menu = false
+                            if (!c.locked && Pesu.me?.lockPin != true) setPinFirst = true
+                            else scope.launch {
+                                val err = TalkLock.lockChat(context, c.id, !c.locked)
+                                toast(err ?: if (c.locked) "Chat unlocked. It's back in your chats." else "Chat locked. Pull down on your chats to find it.")
+                                thread.refresh()
+                            }
+                        })
                     DropdownMenuItem(text = { Text("Report") }, leadingIcon = { Icon(Icons.Rounded.Flag, null) }, onClick = { menu = false; reporting = true })
+                    // Clear chat (user, 12 Dec 2026): like Delete chat, but it stays in the list, empty.
+                    DropdownMenuItem(text = { Text("Clear chat", color = cs.error) }, leadingIcon = { Icon(Icons.Rounded.ClearAll, null, tint = cs.error) },
+                        onClick = { menu = false; confirmClear = true })
                     DropdownMenuItem(text = { Text("Delete chat", color = cs.error) }, leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = cs.error) },
                         onClick = { menu = false; confirmHide = true })
                 }
@@ -1054,6 +1373,8 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                 rows.isEmpty() && !theyType -> EmptyState(Icons.Rounded.Forum, "Say hello", "Messages, photos, videos and voice notes go to ${peer.label}.")
                 else -> {
                     val shown = rows.asReversed()
+                    // Photos sent one after another: one album bubble, drawn at the newest of them (user, 12 Dec 2026).
+                    val plan = albumPlan(rows.map { it.msg }) { k -> if (rows[k].mine) "me" else "them" }
                     LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                         if (theyType) item(key = "typing") { TypingBubble(recording = theyRecord, modifier = Modifier.animateItem()) }
@@ -1065,9 +1386,37 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                             val pd = r.pending
                             val md = m?.media?.takeIf { it.url.isNotBlank() }
                             val place = if (md == null) TalkLocation.parse(m?.text ?: pd?.text) else null  // 📍 a location message
+                            val ci = rows.size - 1 - i
+                            val head = plan.getOrElse(ci) { -1 }
+                            if (head >= 0 && head != ci) {
+                                // In an album drawn further down: only the day, when the album starts one.
+                                Column(Modifier.animateItem()) { if (older == null || !chatSameDay(older.atMs, r.atMs)) ChatDateChip(chatDay(r.atMs)) }
+                                return@items
+                            }
+                            val album = if (head == ci) rows.indices.filter { plan[it] == ci }.mapNotNull { rows[it].msg } else null
                             Column(Modifier.animateItem()) {
-                                if (older == null || !chatSameDay(older.atMs, r.atMs)) ChatDateChip(chatDay(r.atMs))
-                                ChatBubble(
+                                if (album == null && (older == null || !chatSameDay(older.atMs, r.atMs))) ChatDateChip(chatDay(r.atMs))
+                                if (album != null && m != null) {
+                                    val firstM = album.first()
+                                    val before = rows.getOrNull(rows.indexOfFirst { it.msg?.id == firstM.id } - 1)
+                                    ChatBubble(
+                                        text = firstM.text,
+                                        mine = r.mine,
+                                        time = chatTime(r.atMs),
+                                        firstOfRun = before == null || !sameRun(before.mine, before.atMs, r.mine, firstM.atMs),
+                                        lastOfRun = newer == null || !sameRun(newer.mine, newer.atMs, r.mine, r.atMs),
+                                        state = if (r.mine) { if (m.id <= (c?.peerRead ?: 0)) SendState.READ else SendState.SENT } else null,
+                                        onLongPress = { acting = firstM },
+                                        reactions = albumReactions(album, myCode),
+                                        onReactions = { whoFor = (album.firstOrNull { !it.reactions.isNullOrEmpty() } ?: firstM).id },
+                                        onSwipeReply = if (canWrite) { { replyTo = firstM } } else null,
+                                        highlight = album.any { it.id == flashId },
+                                        marked = if (searching) query else null,
+                                        onLink = { openInSyncUp(context, it) },
+                                        media = { _ -> TalkAlbum(album, onOpen = { viewing = it.media!!.url; viewingMsg = it }, onLongPress = { acting = it }) },
+                                        tint = mediaTint(firstM.media),
+                                    )
+                                } else ChatBubble(
                                     text = place?.caption ?: (m?.text ?: pd?.text.orEmpty()),
                                     mine = r.mine,
                                     time = chatTime(r.atMs),
@@ -1190,6 +1539,11 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
                             DropdownMenuItem(text = { Text("GIF") }, leadingIcon = { Icon(Icons.Rounded.Gif, null) }, onClick = {
                                 attach = false; gifFor = com.agani.syncup.pesu.TalkTarget(chat = thread.chatId, title = peer.label)
                             })
+                            if (com.agani.syncup.cloud.CloudSession.mine) {
+                                DropdownMenuItem(text = { Text("Cloud") }, leadingIcon = { Icon(Icons.Rounded.Cloud, null) }, onClick = {
+                                    attach = false; cloudFor = com.agani.syncup.pesu.TalkTarget(chat = thread.chatId, title = peer.label)
+                                })
+                            }
                             DropdownMenuItem(text = { Text("Audio file") }, leadingIcon = { Icon(Icons.Rounded.AudioFile, null) }, onClick = {
                                 attach = false; pickAudio.launch("audio/*")
                             })
@@ -1207,6 +1561,13 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
         }
     }
 
+    if (setPinFirst && c != null) SetPinDialog(hasPin = false, onDismiss = { setPinFirst = false }) {
+        setPinFirst = false
+        scope.launch {
+            toast(TalkLock.lockChat(context, c.id, true) ?: "PIN set and chat locked. Pull down on your chats to find it.")
+            thread.refresh()
+        }
+    }
     if (reporting && c != null) ReportDialog(peer, onDismiss = { reporting = false }) { reason, noteText, alsoBlock ->
         reporting = false
         scope.launch {
@@ -1215,6 +1576,21 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
             if (err == null) { if (forMe) Pesu.chatAction(context, thread.chatId, "decline"); thread.refresh() }
         }
     }
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Clear this chat?") },
+        text = { Text("Every message goes from your side — here and on Talk in your browser. The chat stays in your list. ${peer.label} keeps their copy until they clear it too.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmClear = false
+                scope.launch {
+                    val err = Pesu.chatAction(context, thread.chatId, "clear")
+                    if (err == null) { thread.cleared(); toast("Chat cleared.") } else toast(err)
+                }
+            }) { Text("Clear", color = cs.error) }
+        },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+    )
     if (confirmHide) AlertDialog(
         onDismissRequest = { confirmHide = false },
         title = { Text("Delete this chat?") },
@@ -1255,6 +1631,12 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
     }
     // The words typed (and the reply being written) go with the GIF (user, 11 Dec 2026).
     gifFor?.let { t -> GifPickScreen(t, onClose = { gifFor = null }, caption = draft, replyTo = replyTo?.id, onSent = { draft = ""; replyTo = null }) }
+    cloudFor?.let { t ->
+        com.agani.syncup.cloud.CloudPickScreen(t.title, onClose = { cloudFor = null }) { files ->
+            TalkSend.send(context, files.map { it.toSendItem() }, listOf(t), asLink = false, caption = draft, replyTo = replyTo?.id)
+            draft = ""; replyTo = null; cloudFor = null
+        }
+    }
     if (locating) LocationSendSheet(peer.label, caption = draft, onSend = { t ->
         val queued = thread.queue(t, replyTo)
         replyTo = null
@@ -1268,8 +1650,13 @@ internal fun ChatScreen(thread: PesuThread, onBack: () -> Unit) {
         val vm = viewingMsg
         val md = vm?.media?.takeIf { it.url.isNotBlank() }
         val ratio = if ((md?.width ?: 0) > 0 && (md?.height ?: 0) > 0) md!!.width!!.toFloat() / md.height!! else 1f
+        // A photo or GIF of the chat: swipe through all of them (user, 12 Dec 2026). Others (a link's picture): just it.
+        val gallery = remember(thread.messages.size, vm?.id) { talkGallery(thread.messages) { if (it.mine) "You" else peer.label } }
+        val at = gallery.indexOfFirst { it.first.id == vm?.id }
+        if (at >= 0) com.agani.syncup.chat.PictureGallery(gallery.map { it.second }, at, onClose = { viewing = null; viewingMsg = null },
+            onForward = { k -> viewing = null; viewingMsg = null; forwarding = gallery[k].first })
         // Forward from here too (user, 11 Dec 2026): photos, GIFs, any picture in a message.
-        com.agani.syncup.chat.PictureViewer(url, onClose = { viewing = null; viewingMsg = null }, gif = md?.gif == true, video = md?.kind == "video",
+        else com.agani.syncup.chat.PictureViewer(url, onClose = { viewing = null; viewingMsg = null }, gif = md?.gif == true, video = md?.kind == "video",
             ratio = ratio, onForward = vm?.let { msg -> { viewing = null; viewingMsg = null; forwarding = msg } })
     }
 }

@@ -138,6 +138,9 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material.icons.rounded.Person
 import kotlinx.coroutines.delay
 import com.agani.syncup.ui.theme.dialogSurface
 import com.agani.syncup.ui.theme.CardShape
@@ -217,6 +220,7 @@ fun ProfileScreen(
     var showClearData by remember { mutableStateOf(false) }
     var editIdentifier by remember { mutableStateOf<String?>(null) } // "email" | "phone"
     var showUsername by remember { mutableStateOf(false) }
+    var showName by remember { mutableStateOf(false) }
     // Date of birth and gender (About you) — signed in, they're part of the account (user, 3 Dec 2026).
     var showAbout by remember { mutableStateOf(false) }
     var showDeleteSynced by remember { mutableStateOf(false) }
@@ -296,6 +300,13 @@ fun ProfileScreen(
                         expanded = open == "account",
                         onToggle = { open = if (open == "account") null else "account" },
                     ) {
+                        // The name (user, 12 Dec 2026: Settings had no place to change it).
+                        SettingRow(
+                            icon = Icons.Rounded.Person,
+                            title = "Name",
+                            subtitle = user.name.ifBlank { "Add your name" },
+                            onClick = { showName = true },
+                        )
                         SettingRow(
                             icon = Icons.Rounded.Email,
                             title = "Email",
@@ -827,6 +838,11 @@ fun ProfileScreen(
         )
     }
     if (showAbout) com.agani.syncup.about.AboutYouSheet(onDismiss = { showAbout = false })
+    if (showName) NameDialog(
+        current = user?.name.orEmpty(),
+        onDismiss = { showName = false },
+        onSubmit = { onUpdateProfile(ProfileUpdateRequest(name = it)) },
+    )
     if (showUsername) {
         UsernameDialog(
             current = user?.username.orEmpty(),
@@ -1513,6 +1529,52 @@ private fun UsernameDialog(
     )
 }
 
+
+/** Settings → Account → Name: the name SyncUp shows for the account. No password needed; never blank. */
+@Composable
+private fun NameDialog(current: String, onDismiss: () -> Unit, onSubmit: suspend (String) -> Result<User>) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var value by remember { mutableStateOf(current) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val typed = value.trim().replace(Regex("\\s+"), " ")
+    fun save() {
+        if (busy || typed.isBlank() || typed == current) return
+        busy = true
+        scope.launch {
+            onSubmit(typed).fold(
+                onSuccess = { Toast.makeText(context, "Name saved", Toast.LENGTH_SHORT).show(); onDismiss() },
+                onFailure = { error = it.message ?: "Couldn't save" },
+            )
+            busy = false
+        }
+    }
+    AlertDialog(
+        containerColor = MaterialTheme.colorScheme.dialogSurface,
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Your name") },
+        text = {
+            OutlinedTextField(
+                value, { value = it.take(100); error = null },
+                label = { Text("Name") },
+                singleLine = true,
+                isError = error != null,
+                supportingText = { Text(error ?: "Shown in SyncUp and to people you share with.") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            Button(enabled = !busy && typed.isNotBlank() && typed != current, onClick = { save() }) {
+                if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                else Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
+}
 
 /**
  * One settings group: on its own page (the account sheet opens it) everything in it shows at once, with no

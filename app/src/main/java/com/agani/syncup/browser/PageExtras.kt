@@ -361,11 +361,15 @@ private fun Thumb(f: DetectedFile, requestFor: (String) -> DownloadRequest, on: 
             coil.compose.AsyncImage(model = model, contentDescription = f.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         when {
-            f.gif && f.kind == com.agani.syncup.downloads.FileKind.VIDEO -> com.agani.syncup.ui.GifVideo(f.url, Modifier.fillMaxSize(), badge = false)
+            f.gif && f.kind == com.agani.syncup.downloads.FileKind.VIDEO -> requestFor(f.url).let { r ->
+                com.agani.syncup.ui.GifVideo(f.url, Modifier.fillMaxSize(), badge = false, userAgent = r.userAgent, referer = r.referer)
+            }
             f.kind == com.agani.syncup.downloads.FileKind.VIDEO -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.PlayArrow, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(30.dp))
             }
-            f.gif -> com.agani.syncup.ui.AnimatedGif(f.url, Modifier.fillMaxSize(), badge = false, fallback = still)
+            f.gif -> requestFor(f.url).let { r ->
+                com.agani.syncup.ui.AnimatedGif(f.url, Modifier.fillMaxSize(), badge = false, fallback = still, userAgent = r.userAgent, referer = r.referer)
+            }
             else -> still()
         }
         if (f.gif) com.agani.syncup.ui.GifBadge(Modifier.align(Alignment.BottomStart))

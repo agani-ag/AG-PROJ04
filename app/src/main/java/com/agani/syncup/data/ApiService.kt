@@ -254,6 +254,9 @@ interface ApiService {
         @Query("before") before: Long? = null,
         /** Jump to a message (a quote, a search result): 20 before it up to the newest. */
         @Query("from_id") fromId: Long? = null,
+        /** How many (the server's page size when null). A notification asks for its last few with a huge [before]:
+         *  only the newest page *without* [before] marks the chat read. */
+        @Query("limit") limit: Int? = null,
     ): com.agani.syncup.pesu.PesuThreadResponse
 
     /** Forward one message to up to 5 chats / group chats: {from: {chat|group: id}, message, to: [{chat|group: id}]}. */
@@ -262,11 +265,35 @@ interface ApiService {
 
     /** Search across Talk: chats, group chats and messages. */
     @GET("pesu/search")
-    suspend fun pesuSearch(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Query("q") q: String): com.agani.syncup.pesu.PesuSearchResponse
+    suspend fun pesuSearch(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Query("q") q: String,
+                           @Query("locked") locked: String? = null): com.agani.syncup.pesu.PesuSearchResponse
 
     /** Search inside one chat: the ids of its messages that match (newest first). */
     @GET("pesu/chats/{id}/search")
     suspend fun pesuChatSearch(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Query("q") q: String): com.google.gson.JsonObject
+
+    /** Battery sharing (pesu/TalkBattery.kt): {level, charging} — kept only while my sharing is on. */
+    @POST("pesu/battery")
+    suspend fun pesuBattery(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    /** Talk on the web (pesu/TalkWeb.kt): this phone links browsers — scan / type a code, Approve, list, log out. */
+    @POST("pesu/web/find")
+    suspend fun pesuWebFind(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.TalkWebLinkResponse
+
+    @POST("pesu/web/{id}/answer")
+    suspend fun pesuWebAnswer(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.TalkWebLinkResponse
+
+    @GET("pesu/web/links")
+    suspend fun pesuWebLinks(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?): com.agani.syncup.pesu.TalkWebLinksResponse
+
+    @POST("pesu/web/logout")
+    suspend fun pesuWebLogoutAll(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    @POST("pesu/web/{id}/logout")
+    suspend fun pesuWebLogout(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
+
+    @POST("pesu/web/settings")
+    suspend fun pesuWebSettings(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
 
     @POST("pesu/chats/{id}/send")
     suspend fun pesuSend(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("id") id: Long, @Body body: com.google.gson.JsonObject): com.agani.syncup.pesu.PesuSentResponse
@@ -280,6 +307,10 @@ interface ApiService {
         @Path("what") what: String,
         @Body body: com.google.gson.JsonObject,
     ): com.google.gson.JsonObject
+
+    /** Locked chats (pesu/TalkLock): pin · check · reset */
+    @POST("pesu/lock/{what}")
+    suspend fun pesuLock(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("what") what: String, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
 
     /** block · unblock */
     @POST("pesu/{what}")

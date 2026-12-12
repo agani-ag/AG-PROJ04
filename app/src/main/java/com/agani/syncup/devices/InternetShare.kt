@@ -136,7 +136,7 @@ fun InternetShareSheet(files: List<Uri>, onDismiss: () -> Unit) {
                     Text("Up to 10 MB a photo or file, 100 MB a video.", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
                 }
                 "pesu" -> {
-                    val chats = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone }
+                    val chats = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone && !it.locked }
                     if (chats.isEmpty()) Text("No Talk chats yet — start one in Talk first.", fontSize = 14.sp, color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(top = 12.dp))
                     chats.forEach { c -> Choice(Icons.Rounded.Forum, c.peer.label, c.peer.syncId) { if (progress == null) toPesu(c) } }

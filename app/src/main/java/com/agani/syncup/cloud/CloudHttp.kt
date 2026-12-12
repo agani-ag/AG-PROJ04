@@ -188,6 +188,7 @@ internal object CloudHttp {
         val resp = try {
             client.newCall(Request.Builder().url(url).build()).execute()
         } catch (e: java.io.IOException) {
+            android.util.Log.w("SyncUpCloud", "Cloud request failed", e)  // the details stay in the log
             throw CloudException("No connection to the cloud — check the internet and try again.")
         }
         resp.use {
@@ -248,6 +249,7 @@ internal object CloudHttp {
         val resp = try {
             client.newCall(req).execute()
         } catch (e: java.io.IOException) {
+            android.util.Log.w("SyncUpCloud", "Cloud request failed", e)  // the details stay in the log
             throw CloudException("No connection to the cloud — check the internet and try again.")
         }
         resp.use {

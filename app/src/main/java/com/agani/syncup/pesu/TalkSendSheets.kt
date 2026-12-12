@@ -60,7 +60,7 @@ fun SendToTalkSheet(items: List<SendItem>, onDismiss: () -> Unit) {
         Pesu.refreshGroups(context)
         loaded = true
     }
-    val targets = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone }.map { TalkTarget(chat = it.id, title = it.peer.label) } +
+    val targets = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone && (!it.locked || TalkLock.open) }.map { TalkTarget(chat = it.id, title = it.peer.label) } +
         Pesu.groups.map { TalkTarget(group = it.id, title = it.name) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {

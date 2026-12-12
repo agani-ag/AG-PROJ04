@@ -35,6 +35,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
@@ -246,7 +249,14 @@ private fun BubbleBody(
         }
     }
     Row(
-        modifier.fillMaxWidth().background(cs.primary.copy(alpha = .16f * flash.value)).padding(top = if (firstOfRun) 8.dp else 2.dp),
+        modifier.fillMaxWidth().background(cs.primary.copy(alpha = .16f * flash.value))
+            // Hold anywhere along the message's line, not only on the bubble (user, 12 Dec 2026): its options.
+            .then(if (onLongPress != null) Modifier.combinedClickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onLongClickLabel = "Message options", onLongClick = onLongPress, onClick = {},
+            ) else Modifier)
+            .padding(top = if (firstOfRun) 8.dp else 2.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start, modifier = Modifier.widthIn(max = 310.dp)) {
@@ -385,6 +395,8 @@ fun ChatTopBar(
     onBack: () -> Unit,
     avatar: @Composable () -> Unit,
     highlight: Boolean = false,
+    /** Tapping the picture or name (a Talk chat: the person's info page). */
+    onTitle: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
@@ -392,12 +404,15 @@ fun ChatTopBar(
         Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "Back", onClick = onBack), contentAlignment = Alignment.Center) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = cs.onSurface)
         }
-        avatar()
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AnimatedContent(subtitle, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "presence") { s ->
-                if (s != null) Text(s, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (highlight) cs.primary else cs.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+            .then(if (onTitle != null) Modifier.clickable(onClickLabel = "Info", onClick = onTitle) else Modifier).padding(vertical = 4.dp)) {
+            avatar()
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AnimatedContent(subtitle, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "presence") { s ->
+                    if (s != null) Text(s, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (highlight) cs.primary else cs.onSurfaceVariant)
+                }
             }
         }
         actions()
@@ -448,9 +463,20 @@ fun ChatComposer(
     replyLine: String = "",
     onCancelReply: () -> Unit = {},
     leading: @Composable RowScope.() -> Unit = {},
+    /** The emoji button at the box's right end (user, 12 Dec 2026). */
+    emojis: Boolean = true,
 ) {
     val cs = MaterialTheme.colorScheme
     val empty = value.isBlank()
+    // The emoji panel takes the keyboard's place; tapping the box brings the keyboard back.
+    var emojiOpen by remember { mutableStateOf(false) }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    LaunchedEffect(press) {
+        press.interactions.collect { if (it is androidx.compose.foundation.interaction.PressInteraction.Release) emojiOpen = false }
+    }
+    androidx.activity.compose.BackHandler(enabled = emojiOpen) { emojiOpen = false }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     remember { ChatPrefs.load(ctx) }
     val enterSends = ChatPrefs.enterToSend
@@ -473,7 +499,7 @@ fun ChatComposer(
         ) {
             leading()
             BasicTextField(
-                value = value, onValueChange = onValueChange, enabled = enabled, maxLines = 6,
+                value = value, onValueChange = onValueChange, enabled = enabled, maxLines = 6, interactionSource = press,
                 textStyle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, color = cs.onSurface),
                 cursorBrush = SolidColor(cs.primary),
                 // Enter to send (Settings): the keyboard's Enter key is a Send key, and a hardware Enter sends too
@@ -487,7 +513,8 @@ fun ChatComposer(
                         inner()
                     }
                 },
-                modifier = Modifier.weight(1f).padding(start = 4.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)
+                modifier = Modifier.weight(1f).padding(start = 4.dp, end = if (emojis) 2.dp else 14.dp, top = 14.dp, bottom = 14.dp)
+                    .focusRequester(focus)
                     .onPreviewKeyEvent { e ->
                         val enter = e.key == androidx.compose.ui.input.key.Key.Enter || e.key == androidx.compose.ui.input.key.Key.NumPadEnter
                         if (!enterSends || !enter || e.isShiftPressed) false
@@ -497,6 +524,24 @@ fun ChatComposer(
                         }
                     },
             )
+            if (emojis) Box(
+                Modifier.padding(end = 4.dp, bottom = 3.dp).size(44.dp).clip(CircleShape).clickable(
+                    enabled = enabled, onClickLabel = if (emojiOpen) "Keyboard" else "Emoji",
+                ) {
+                    if (emojiOpen) {
+                        emojiOpen = false
+                        runCatching { focus.requestFocus() }
+                        keyboard?.show()
+                    } else {
+                        keyboard?.hide()
+                        emojiOpen = true
+                    }
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(if (emojiOpen) Icons.Rounded.Keyboard else Icons.Rounded.EmojiEmotions, if (emojiOpen) "Keyboard" else "Emoji",
+                    tint = cs.onSurfaceVariant.copy(alpha = if (enabled) 1f else .4f))
+            }
         }
         Spacer(Modifier.width(6.dp))
         val action = if (editing) "save" else if (empty && emptyIcon != null) "empty" else "send"
@@ -513,6 +558,7 @@ fun ChatComposer(
             }
         }
     }
+    if (emojiOpen) EmojiPanel(onPick = { onValueChange(value + it) }, onDelete = { onValueChange(dropLastCharacter(value)) })
 }
 
 /** Hold a message: Copy (any with words), Edit and Delete (mine). */

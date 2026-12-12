@@ -76,6 +76,12 @@ object Pesu {
     /** A Pesu ID from a QR / link (syncup://pesu/…): Pesu opens "New chat" with it. */
     var pendingCode by mutableStateOf<String?>(null)
 
+    /** Talk → Linked devices is open (its icon, or the "Not you?" notification after a browser was linked). */
+    var showLinked by mutableStateOf(false)
+    var showSettings by mutableStateOf(false)
+    /** Talk → Locked chats (TalkLock): shown only once opened with the PIN or fingerprint. */
+    var showLocked by mutableStateOf(false)
+
     /** The chat on screen (0 = none): its pushes need no notification. */
     @Volatile var showingChat = 0L
     /** The chat list is on screen: no notification for new requests / chats either, just refresh. */
@@ -213,7 +219,8 @@ object Pesu {
 
     /** Search across Talk (2+ letters). */
     suspend fun search(context: Context, q: String): Result<PesuSearchResponse> = runCatching {
-        call(context) { a, k -> ApiClient.service.pesuSearch(a, k, q.trim()) }
+        // Locked chats only while they're open (TalkLock).
+        call(context) { a, k -> ApiClient.service.pesuSearch(a, k, q.trim(), if (TalkLock.open) "1" else null) }
     }
 
     /** They've read my messages up to [upto] (the server, live): ✓✓ at once. */
@@ -270,7 +277,7 @@ object Pesu {
             groups.clear(); groups.addAll(list)
             groupsLoaded = true
             // Read here or on another phone: its notification goes.
-            list.filter { it.unread == 0 }.forEach { clearGroupNotice(context, it.id) }
+            list.filter { it.unread == 0 && !TalkNotify.repliedHere(context, true, it.id) }.forEach { clearGroupNotice(context, it.id) }
             null
         }.getOrElse { it.message }
     }
@@ -339,7 +346,8 @@ object Pesu {
         val last = g.last
         if (g.muted || g.unread <= 0 || last == null || last.blocked || last.mine) return null
         val who = last.from?.name?.takeIf { it.isNotBlank() }
-        return PesuNotice(groupId, g.name, (if (who != null) "$who: " else "") + preview(last), g.unread, group = true)
+        return PesuNotice(groupId, g.name, (if (who != null) "$who: " else "") + preview(last), g.unread, group = true,
+            lines = TalkNotify.groupLines(context, groupId, g.unread))
     }
 
     private fun setKey(context: Context, value: String?) {
@@ -364,11 +372,13 @@ object Pesu {
         }
     }
 
-    private fun took(context: Context, m: PesuMeDto?) {
+    internal fun took(context: Context, m: PesuMeDto?) {
         me = m
+        TalkBattery.shareChanged(context, if (m != null && m.batteryShare != "off") "on" else "")  // on by default
         if (m?.account == true) setKey(context, null)  // the account's now: the sign-in is enough
         // Remembered, so the Talk tile's count can be fetched as SyncUp opens (only when there's a Talk ID).
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("has_id", m != null).apply()
+        TalkShareShortcut.update(context, m != null)  // "Talk" in the phone's share menu, only with a Talk ID
     }
 
     /**
@@ -433,15 +443,22 @@ object Pesu {
         null
     }.getOrElse { it.message }
 
-    suspend fun save(context: Context, name: String? = null, requestsFirst: Boolean? = null, findable: Boolean? = null): String? = runCatching {
+    suspend fun save(context: Context, name: String? = null, requestsFirst: Boolean? = null, findable: Boolean? = null,
+                     batteryShare: String? = null): String? = runCatching {
         val body = JsonObject().apply {
             name?.let { addProperty("name", it.trim()) }
             requestsFirst?.let { addProperty("requests_first", it) }
             findable?.let { addProperty("findable", it) }
+            batteryShare?.let { addProperty("battery_share", it) }
         }
         took(context, call(context) { a, k -> ApiClient.service.pesuSave(a, k, body) }.me)
         null
     }.getOrElse { it.message }
+
+    /** Their battery changed (the server, live): the chat on screen shows it at once. */
+    fun battery(chatId: Long, b: PesuBatteryDto?) {
+        openThread?.takeIf { it.chatId == chatId }?.onBattery(b)
+    }
 
     /** "SyncUp Support" in Talk's chats (the chat with admin): its unread count and newest message (signed in). */
     var support by mutableStateOf<com.agani.syncup.data.ChatUnreadResponse?>(null)
@@ -454,18 +471,26 @@ object Pesu {
     }
 
     /** The chat list and requests. */
+    /** The chat list has been asked for once (locked chats can be told apart; TalkLock). */
+    var chatsLoaded by mutableStateOf(false)
+        private set
+
     suspend fun refresh(context: Context): String? = runCatching {
         val r = call(context) { a, k -> ApiClient.service.pesuChats(a, k) }
         chats.clear(); chats.addAll(r.chats)
+        chatsLoaded = true
         requests.clear(); requests.addAll(r.requests)
         r.me?.let { took(context, it) }
         canFind = r.canFind
         unread = r.chats.sumOf { it.unread } + r.requests.size + r.groupUnread
         // Read here or on another phone: its notification goes (and the app icon's count with it).
-        r.chats.filter { it.unread == 0 }.forEach { com.agani.syncup.push.ChatNotices.clearTalk(context, it.id) }
+        // (Not one I just replied to from its notification: that stays, with "You: …", until it's swiped away.)
+        r.chats.filter { it.unread == 0 && !TalkNotify.repliedHere(context, false, it.id) }
+            .forEach { com.agani.syncup.push.ChatNotices.clearTalk(context, it.id) }
         null
     }.getOrElse { e ->
         if ((e as? PesuException)?.setup == true) took(context, null)
+        chatsLoaded = true
         e.message
     }
 
@@ -507,6 +532,7 @@ object Pesu {
         call(context) { a, k -> ApiClient.service.pesuDelete(a, k) }
         setKey(context, null)
         signedOut()
+        TalkShareShortcut.update(context, false)
         loaded = true
         com.agani.syncup.live.Live.reconnect()
         null
@@ -521,6 +547,12 @@ object Pesu {
         refresh(context)
         val chat = (chats + requests).firstOrNull { it.id == chatId } ?: return null
         if (chat.blocked) return null
+        // A locked chat (TalkLock, user 12 Dec 2026): "You got 1 new message" — no name, no words, no Reply.
+        if (chat.locked) {
+            if (what != "message" && what != "request") return null
+            val n = maxOf(1, chat.unread)
+            return PesuNotice(chatId, "Talk", if (n == 1) "You got 1 new message" else "You got $n new messages", n)
+        }
         val who = chat.peer.label
         return when (what) {
             "request" -> PesuNotice(chatId, who, "wants to chat: ${preview(chat.last)}", maxOf(1, chat.unread))
@@ -530,7 +562,9 @@ object Pesu {
                 val about = chat.reacted?.let { r -> r.text.takeIf { it.isNotBlank() }?.let { " \"${it.take(60)}\"" } ?: kindWord(r.kind)?.let { " ($it)" } }.orEmpty()
                 PesuNotice(chatId, who, "reacted $e to your message$about", reaction = true)
             }
-            else -> if (chat.unread > 0) PesuNotice(chatId, who, preview(chat.last), chat.unread) else null
+            // A message: the conversation's last few (Reply / Mark as read from the notification — TalkNotify).
+            else -> if (chat.unread > 0) PesuNotice(chatId, who, preview(chat.last), chat.unread,
+                lines = TalkNotify.chatLines(context, chatId, chat.unread, who)) else null
         }
     }
 
@@ -565,7 +599,9 @@ object Pesu {
 /** A notification to show for a Pesu push. [group]: [chatId] is a People group's chat (Talk → Groups). */
 data class PesuNotice(val chatId: Long, val title: String, val text: String, val count: Int = 1, val group: Boolean = false,
                       /** Someone reacted to my message: quiet (no sound), its own notification apart from the messages'. */
-                      val reaction: Boolean = false)
+                      val reaction: Boolean = false,
+                      /** A message's notification as a conversation (TalkNotify); null: the plain one-line kind. */
+                      val lines: List<TalkNotify.Line>? = null)
 
 /**
  * One Pesu chat on screen: its messages (newest page first, older on scrolling up), sending text, photos, videos and
@@ -706,6 +742,11 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
         null
     }.getOrElse { it.message ?: "Couldn't delete it." }
 
+    /** Their battery changed (live) — or stopped being shown. */
+    fun onBattery(b: PesuBatteryDto?) {
+        chat = chat?.copy(peerBattery = b)
+    }
+
     /** They've read up to [upto]: ✓✓ at once. */
     fun onSeen(upto: Long) {
         chat = chat?.let { it.copy(peerRead = maxOf(it.peerRead, upto)) }
@@ -753,6 +794,16 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
         val again = p.copy(failed = false, atMs = System.currentTimeMillis())
         pending[i] = again
         return deliver(again)
+    }
+
+    /** Clear chat done on the server: what's on screen goes, and the (now empty) chat is fetched again. */
+    suspend fun cleared() {
+        messages.clear()
+        pending.clear()
+        hasMore = false
+        fetchedUpto = 0L
+        refresh()
+        Pesu.refreshSoon(context, 100)
     }
 
     suspend fun accept(): String? = Pesu.chatAction(context, chatId, "accept").also { err ->

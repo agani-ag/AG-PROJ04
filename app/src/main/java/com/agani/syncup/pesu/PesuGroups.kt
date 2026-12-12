@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -156,6 +157,7 @@ private const val GROUP_TAG = "pesu-group"
 
 /** A group chat's notification: "Family" · "Amma: Dinner at 8", one per group (opens that chat). */
 fun showGroupNotice(context: Context, n: PesuNotice) {
+    if (!n.reaction && !n.lines.isNullOrEmpty()) return TalkNotify.showGroup(context, n.chatId, n.title, n.lines, n.count)
     val mgr = context.getSystemService(NotificationManager::class.java) ?: return
     val channel = com.agani.syncup.push.SyncUpMessagingService.PESU_CHANNEL_ID
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -185,6 +187,7 @@ fun showGroupNotice(context: Context, n: PesuNotice) {
 /** The group chat was seen (here, or read on another phone): its notification goes. */
 fun clearGroupNotice(context: Context, groupId: Long) {
     runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(GROUP_TAG, groupId.toInt()) }
+    TalkNotify.forget(context, true, groupId)
 }
 
 // ============================================================================================== a group chat's state
@@ -612,6 +615,8 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
     var menu by remember { mutableStateOf(false) }
     var attach by remember { mutableStateOf(false) }
     var gifFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
+    // 📎 → Cloud (user, 12 Dec 2026): files from the person's own Cloud, copied into the chat by Cloudinary.
+    var cloudFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
     
     var locating by remember { mutableStateOf(false) }
     var membersOpen by remember { mutableStateOf(false) }
@@ -797,6 +802,8 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                     "Messages, photos, videos and voice notes go to everyone in $groupName who's on Talk.")
                 else -> {
                     val shown = rows.asReversed()
+                    // Photos sent one after another: one album bubble, drawn at the newest of them (user, 12 Dec 2026).
+                    val plan = albumPlan(rows.map { it.msg }) { k -> if (rows[k].mine) "me" else rows[k].sender.toString() }
                     LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                         if (theyType) item(key = "typing") { TypingBubble(recording = theyRecord, modifier = Modifier.animateItem()) }
@@ -808,10 +815,20 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                             val pd = r.pending
                             val md = m?.media?.takeIf { it.url.isNotBlank() }
                             val place = if (md == null) TalkLocation.parse(m?.text ?: pd?.text) else null  // 📍 a location message
-                            val first = older == null || !sameSenderRun(older, r) || !chatSameDay(older.atMs, r.atMs)
+                            val ci = rows.size - 1 - i
+                            val head = plan.getOrElse(ci) { -1 }
+                            if (head >= 0 && head != ci) {
+                                // In an album drawn further down: only the day, when the album starts one.
+                                Column(Modifier.animateItem()) { if (older == null || !chatSameDay(older.atMs, r.atMs)) ChatDateChip(chatDay(r.atMs)) }
+                                return@items
+                            }
+                            val album = if (head == ci) rows.indices.filter { plan[it] == ci }.mapNotNull { rows[it].msg } else null
+                            val before = album?.let { a -> rows.getOrNull(rows.indexOfFirst { it.msg?.id == a.first().id } - 1) }
+                            val first = if (album != null) before == null || !sameSenderRun(before, r) || !chatSameDay(before.atMs, album.first().atMs)
+                                else older == null || !sameSenderRun(older, r) || !chatSameDay(older.atMs, r.atMs)
                             val last = newer == null || !sameSenderRun(newer, r)
                             Column(Modifier.animateItem()) {
-                                if (older == null || !chatSameDay(older.atMs, r.atMs)) ChatDateChip(chatDay(r.atMs))
+                                if (album == null && (older == null || !chatSameDay(older.atMs, r.atMs))) ChatDateChip(chatDay(r.atMs))
                                 if (m != null && m.blocked && m.id !in opened) {
                                     BlockedFold { opened += m.id }
                                 } else {
@@ -819,7 +836,27 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                                     if (name != null) Text(name, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = senderColor(r.sender),
                                         modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp))
                                     val others = thread.othersOnTalk
-                                    ChatBubble(
+                                    if (album != null && m != null) {
+                                        val firstM = album.first()
+                                        ChatBubble(
+                                            text = firstM.text,
+                                            mine = r.mine,
+                                            time = chatTime(r.atMs),
+                                            firstOfRun = first,
+                                            lastOfRun = last,
+                                            state = if (r.mine) { if (others > 0 && thread.seenBy(m.id) >= others) SendState.READ else SendState.SENT } else null,
+                                            onLongPress = { acting = firstM },
+                                            modifier = if (name != null) Modifier.pullUp(8.dp) else Modifier,
+                                            reactions = albumReactions(album, thread.myCode),
+                                            onReactions = { whoFor = (album.firstOrNull { !it.reactions.isNullOrEmpty() } ?: firstM).id },
+                                            onSwipeReply = { replyTo = firstM },
+                                            highlight = album.any { it.id == flashId },
+                                            marked = if (searching) query else null,
+                                            onLink = { com.agani.syncup.ui.openInSyncUp(context, it) },
+                                            media = { _ -> TalkAlbum(album, onOpen = { viewing = it.media!!.url; viewingMsg = it }, onLongPress = { acting = it }) },
+                                            tint = mediaTint(firstM.media),
+                                        )
+                                    } else ChatBubble(
                                         text = place?.caption ?: (m?.text ?: pd?.text.orEmpty()),
                                         mine = r.mine,
                                         time = chatTime(r.atMs),
@@ -948,6 +985,11 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                             DropdownMenuItem(text = { Text("GIF") }, leadingIcon = { Icon(Icons.Rounded.Gif, null) }, onClick = {
                                 attach = false; gifFor = com.agani.syncup.pesu.TalkTarget(group = thread.groupId, title = groupName)
                             })
+                            if (com.agani.syncup.cloud.CloudSession.mine) {
+                                DropdownMenuItem(text = { Text("Cloud") }, leadingIcon = { Icon(Icons.Rounded.Cloud, null) }, onClick = {
+                                    attach = false; cloudFor = com.agani.syncup.pesu.TalkTarget(group = thread.groupId, title = groupName)
+                                })
+                            }
                             DropdownMenuItem(text = { Text("Audio file") }, leadingIcon = { Icon(Icons.Rounded.AudioFile, null) }, onClick = {
                                 attach = false; pickAudio.launch("audio/*")
                             })
@@ -997,6 +1039,12 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
     }
     // The words typed (and the reply being written) go with the GIF (user, 11 Dec 2026).
     gifFor?.let { t -> GifPickScreen(t, onClose = { gifFor = null }, caption = draft, replyTo = replyTo?.id, onSent = { draft = ""; replyTo = null }) }
+    cloudFor?.let { t ->
+        com.agani.syncup.cloud.CloudPickScreen(t.title, onClose = { cloudFor = null }) { files ->
+            TalkSend.send(context, files.map { it.toSendItem() }, listOf(t), asLink = false, caption = draft, replyTo = replyTo?.id)
+            draft = ""; replyTo = null; cloudFor = null
+        }
+    }
     if (locating) LocationSendSheet(groupName, caption = draft, onSend = { t ->
         val queued = thread.queue(t, replyTo)
         replyTo = null
@@ -1031,8 +1079,14 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
         val vm = viewingMsg
         val md = vm?.media?.takeIf { it.url.isNotBlank() }
         val ratio = if ((md?.width ?: 0) > 0 && (md?.height ?: 0) > 0) md!!.width!!.toFloat() / md.height!! else 1f
-        // Forward from here too (user, 11 Dec 2026): photos, GIFs, any picture in a message.
-        com.agani.syncup.chat.PictureViewer(url, onClose = { viewing = null; viewingMsg = null }, gif = md?.gif == true, video = md?.kind == "video",
+        // A photo or GIF of the chat: swipe through all of them (user, 12 Dec 2026). Others (a link's picture): just it.
+        val gallery = remember(thread.messages.size, vm?.id) {
+            talkGallery(thread.messages.filter { !it.blocked || it.id in opened }) { if (it.mine) "You" else it.from?.name?.takeIf { n -> n.isNotBlank() } ?: "Someone" }
+        }
+        val at = gallery.indexOfFirst { it.first.id == vm?.id }
+        if (at >= 0) com.agani.syncup.chat.PictureGallery(gallery.map { it.second }, at, onClose = { viewing = null; viewingMsg = null },
+            onForward = { k -> viewing = null; viewingMsg = null; forwarding = gallery[k].first })
+        else com.agani.syncup.chat.PictureViewer(url, onClose = { viewing = null; viewingMsg = null }, gif = md?.gif == true, video = md?.kind == "video",
             ratio = ratio, onForward = vm?.let { msg -> { viewing = null; viewingMsg = null; forwarding = msg } })
     }
 }

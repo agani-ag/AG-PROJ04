@@ -4,6 +4,10 @@ import com.agani.syncup.pesu.toItem
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.MoreHoriz
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -181,6 +185,8 @@ fun BrowserScreen(
     var showDetected by remember { mutableStateOf(false) }
     // Send to Talk (11 Dec 2026): what's going, a GIF waiting for its version, and its versions (null = looking).
     var sendItems by remember { mutableStateOf<List<com.agani.syncup.pesu.SendItem>?>(null) }
+    // Share (⋮ and a link's long-press): Talk's send sheet, Instagram-style — chats first, then Copy link / Other apps.
+    var shareLink by remember { mutableStateOf<Pair<String, String>?>(null) }
     var gifChoosing by remember { mutableStateOf<DetectedFile?>(null) }
     // The tab group whose page list is open (from the group strip), or null.
     var groupSheet by remember { mutableStateOf<Long?>(null) }
@@ -629,9 +635,7 @@ fun BrowserScreen(
                                 .setPrimaryClip(android.content.ClipData.newPlainText("Link", text))
                             Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
                         }
-                        PressAction.SHARE_LINK -> runCatching {
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), "Share link"))
-                        }
+                        PressAction.SHARE_LINK -> shareLink = link to ""
                         PressAction.DOWNLOAD_LINK -> wv?.let { web.downloadUrl(it, from, link, suggestedName = null) }
                         PressAction.DOWNLOAD_IMAGE -> wv?.let { web.downloadUrl(it, from, image) }
                         PressAction.SHARE_IMAGE -> wv?.let { web.shareImage(it, from, image) }
@@ -673,6 +677,30 @@ fun BrowserScreen(
             }
         }
         sendItems?.let { items -> com.agani.syncup.pesu.SendToTalkSheet(items, onDismiss = { sendItems = null }) }
+        shareLink?.let { (url, title) ->
+            val close = { shareLink = null }
+            com.agani.syncup.pesu.TalkShareSheet(
+                payload = com.agani.syncup.pesu.TalkSharePayload(text = url, title = title, isPage = true),
+                onDismiss = close,
+                actions = buildList {
+                    add(com.agani.syncup.pesu.ShareAction(Icons.Rounded.ContentCopy, "Copy link") {
+                        (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("Link", url))
+                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                        close()
+                    })
+                    if (com.agani.syncup.devices.MyDevices.available && tab?.section == Section.NORMAL) {
+                        add(com.agani.syncup.pesu.ShareAction(Icons.Rounded.Devices, "My other device") { close(); sendPage = url to title })
+                    }
+                    add(com.agani.syncup.pesu.ShareAction(Icons.Rounded.MoreHoriz, "Other apps") {
+                        close()
+                        runCatching {
+                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Share"))
+                        }
+                    })
+                },
+            )
+        }
 
         // The detector's list: videos, music, pictures, GIFs and files on this page.
         if (showDetected && tab != null && tab.detected.isNotEmpty()) {
@@ -755,11 +783,7 @@ fun BrowserScreen(
                                 val added = withContext(Dispatchers.IO) { db.toggleBookmark(tab.url, tab.title) }
                                 Toast.makeText(context, if (added) "Bookmarked" else "Bookmark removed", Toast.LENGTH_SHORT).show()
                             }
-                            MenuAction.SHARE -> runCatching {
-                                context.startActivity(
-                                    Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), "Share"),
-                                )
-                            }
+                            MenuAction.SHARE -> shareLink = tab.url to tab.title
                             MenuAction.FIND -> finding = true
                             MenuAction.DESKTOP -> tabs.setDesktop(tab, !tab.desktop)
                             MenuAction.ADS -> {

@@ -97,6 +97,12 @@ object LiveRoutes {
                             Pesu.seen(chatId, m.data.optLong("upto"))
                             return@on  // read receipts change nothing else
                         }
+                        if (what == "battery") {
+                            // Their battery changed (TalkBattery): only the open chat's header follows.
+                            val b = m.data.optJSONObject("battery")?.let { o -> runCatching { gson.fromJson(o.toString(), com.agani.syncup.pesu.PesuBatteryDto::class.java) }.getOrNull() }
+                            Pesu.battery(chatId, b)
+                            return@on
+                        }
                         if (what == "deleted") Pesu.deleted(chatId, m.data.optLong("id"))
                         if (what == "peer_deleted") {
                             Pesu.peerDeleted(chatId, m.data.optLong("id"))

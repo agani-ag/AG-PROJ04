@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -36,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.Add
@@ -369,6 +371,59 @@ fun EmojiPickerSheet(onPick: (String) -> Unit, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * The composer's emoji panel (user, 12 Dec 2026), in place of the keyboard like WhatsApp's: the ones used lately,
+ * then by kind; tap to add to the message (the panel stays), ⌫ takes the last one away.
+ */
+@Composable
+fun EmojiPanel(onPick: (String) -> Unit, onDelete: () -> Unit) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    // Recent is always the first tab (user, 12 Dec 2026), opened first when it has some. It fills as emoji are
+    // picked — except while it's the tab on screen, so nothing moves under the finger.
+    var recent by remember { mutableStateOf(EmojiRecents.load(context)) }
+    val groups = listOf(EmojiGroup("🕘", "Recent", recent)) + EMOJI_GROUPS
+    var tab by remember { mutableIntStateOf(if (recent.isEmpty()) 1 else 0) }
+    Column(Modifier.fillMaxWidth().height(290.dp).background(cs.surfaceContainerLow).navigationBarsPadding()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 4.dp, containerColor = Color.Transparent, divider = {},
+                modifier = Modifier.weight(1f)) {
+                groups.forEachIndexed { i, g ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(g.icon, fontSize = 20.sp) },
+                        modifier = Modifier.semantics { contentDescription = g.name })
+                }
+            }
+            Box(
+                Modifier.padding(horizontal = 4.dp).size(44.dp).clip(CircleShape).clickable(onClickLabel = "Delete", onClick = onDelete),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.AutoMirrored.Rounded.Backspace, "Delete", tint = cs.onSurfaceVariant) }
+        }
+        if (tab == 0 && recent.isEmpty()) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            Text("Emoji you use show here", fontSize = 14.sp, color = cs.onSurfaceVariant)
+        } else LazyVerticalGrid(columns = GridCells.Adaptive(46.dp), modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)) {
+            items(groups[tab].emojis) { e ->
+                Box(
+                    Modifier.size(46.dp).clip(CircleShape).clickable(onClickLabel = e) {
+                        EmojiRecents.used(context, e)
+                        if (tab != 0) recent = EmojiRecents.load(context)
+                        onPick(e)
+                    },
+                    contentAlignment = Alignment.Center,
+                ) { Text(e, fontSize = 26.sp) }
+            }
+        }
+    }
+}
+
+/** [s] without its last character as people see it (a whole emoji, flags and skin tones included). */
+fun dropLastCharacter(s: String): String {
+    if (s.isEmpty()) return s
+    val it = android.icu.text.BreakIterator.getCharacterInstance()
+    it.setText(s)
+    val start = it.preceding(s.length)
+    return if (start == android.icu.text.BreakIterator.DONE) "" else s.substring(0, start)
+}
+
 /** The emoji used lately (newest first, up to 24), kept on the phone. */
 object EmojiRecents {
     private const val KEY = "recent_emoji"
@@ -455,7 +510,8 @@ fun linkUrl(raw: String): String = if (raw.startsWith("http", ignoreCase = true)
  * ("Ganesh Saravanan" → GS); one word → its first two letters ("AG" → AG, "Test" → TE); a one-letter name → that letter.
  */
 fun initials(name: String, empty: String = "?"): String {
-    val words = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    // Brackets, dots, dashes and emoji aren't letters: "Kavi (test)" → KT, not K( (user, 12 Dec 2026).
+    val words = name.replace(Regex("[\\p{P}\\p{S}]"), " ").trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     fun lead(w: String, n: Int): String = w.substring(0, w.offsetByCodePoints(0, minOf(n, w.codePointCount(0, w.length))))
     return when {
         words.isEmpty() -> empty

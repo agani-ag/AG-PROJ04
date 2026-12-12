@@ -44,14 +44,20 @@ object GifCache {
     }
 
     /** [url] in the cache (downloaded once; up to 15 MB), or null. */
-    suspend fun file(context: Context, url: String): File? = withContext(Dispatchers.IO) {
+    /** [userAgent] / [referer]: the page's own (the browser's detector) — many sites refuse a GIF asked for without them. */
+    suspend fun file(context: Context, url: String, userAgent: String = "", referer: String = ""): File? = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "gif").apply { mkdirs() }
         val ext = if (url.substringBefore('?').endsWith(".mp4")) ".mp4" else ".gif"
         val f = File(dir, Integer.toHexString(url.hashCode()) + "_" + url.length + ext)
         if (f.length() > 0) return@withContext f
         runCatching {
-            http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", BROWSER_UA).build()).execute().use { r ->
+            val req = okhttp3.Request.Builder().url(url).header("User-Agent", userAgent.ifBlank { BROWSER_UA })
+                .header("Accept", "image/gif,image/webp,video/mp4,image/*;q=0.8,*/*;q=0.5")
+                .apply { if (referer.isNotBlank()) header("Referer", referer) }.build()
+            http.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) return@runCatching null
+                // A page instead of the picture (a refusal, a login): not a GIF.
+                if (r.header("Content-Type").orEmpty().startsWith("text/")) return@runCatching null
                 val body = r.body ?: return@runCatching null
                 val tmp = File(dir, f.name + ".part")
                 body.byteStream().use { input ->
@@ -88,20 +94,23 @@ object GifCache {
 /** A GIF from [url] (or a [file] on the phone), moving. "GIF" in the corner when [badge]. */
 @Composable
 fun AnimatedGif(url: String?, modifier: Modifier = Modifier, file: File? = null, badge: Boolean = true,
-                fallback: (@Composable () -> Unit)? = null) {
+                fallback: (@Composable () -> Unit)? = null, userAgent: String = "", referer: String = "") {
     val context = LocalContext.current
     var local by remember(url, file) { mutableStateOf(file) }
     var failed by remember(url, file) { mutableStateOf(false) }
     LaunchedEffect(url, file) {
         if (local == null && url != null) {
-            local = GifCache.file(context, url)
+            local = GifCache.file(context, url, userAgent, referer)
             if (local == null) failed = true
         }
     }
     Box(modifier.background(Color.Black.copy(alpha = .06f)), contentAlignment = Alignment.Center) {
         val f = local
         when {
-            f != null -> GifFileView(f, Modifier.fillMaxSize())
+            f != null && !failed -> GifFileView(f, Modifier.fillMaxSize()) {
+                // Not a picture the phone can open (a broken or odd file): drop it, show the still instead.
+                f.delete(); local = null; failed = true
+            }
             failed && fallback != null -> fallback()  // too big (over 15 MB) or refused: the caller's still instead
             failed -> Text("Couldn't load the GIF", fontSize = 12.sp, color = Color.Gray)
             else -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -118,21 +127,26 @@ fun GifBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun GifFileView(f: File, modifier: Modifier) {
+private fun GifFileView(f: File, modifier: Modifier, onBad: () -> Unit) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         var drawable by remember(f) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
         LaunchedEffect(f) {
-            drawable = withContext(Dispatchers.IO) {
+            val d = withContext(Dispatchers.IO) {
                 runCatching { android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(f)) }.getOrNull()
             }
-        }
-        DisposableEffect(drawable) {
-            (drawable as? AnimatedImageDrawable)?.start()
-            onDispose { (drawable as? AnimatedImageDrawable)?.stop() }
+            if (d == null) onBad() else drawable = d
         }
         AndroidView(
             factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
-            update = { it.setImageDrawable(drawable) },
+            // Started once it's on the view (started before, some phones showed only the first frame), and looped.
+            update = { v ->
+                val d = drawable
+                if (v.drawable !== d) {
+                    v.setImageDrawable(d)
+                    (d as? AnimatedImageDrawable)?.let { a -> a.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE; a.start() }
+                }
+            },
+            onRelease = { v -> (v.drawable as? AnimatedImageDrawable)?.stop() },
             modifier = modifier,
         )
     } else {
@@ -176,13 +190,13 @@ private class MovieView(context: Context) : View(context) {
 /** An MP4 that plays like a GIF: looped, silent, no buttons (Cloudinary video with the GIF mark). */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun GifVideo(url: String, modifier: Modifier = Modifier, badge: Boolean = true) {
+fun GifVideo(url: String, modifier: Modifier = Modifier, badge: Boolean = true, userAgent: String = "", referer: String = "") {
     val context = LocalContext.current
     // Played from the phone (user, 11 Dec 2026: "not moving continuously"): streamed, every loop fetched it again
     // and it stalled at each restart. Downloaded once into the cache, it loops without a pause; the link only if
     // that fails.
     var source by remember(url) { mutableStateOf<String?>(null) }
-    LaunchedEffect(url) { source = GifCache.file(context, url)?.let { android.net.Uri.fromFile(it).toString() } ?: url }
+    LaunchedEffect(url) { source = GifCache.file(context, url, userAgent, referer)?.let { android.net.Uri.fromFile(it).toString() } ?: url }
     val player = remember(url) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Share → Talk icon (user, 12 Dec 2026): Talk's chat bubble, with a small SyncUp mark at its bottom right so it's
+     clear in the share menu which app's Talk this is. Foreground of the adaptive icon (108 x 108, safe area inside 72). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="1.75" android:scaleY="1.75" android:translateX="29" android:translateY="29">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M20,2H4c-1.1,0 -1.99,0.9 -1.99,2L2,22l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM9,11H7V9h2v2zM13,11h-2V9h2v2zM17,11h-2V9h2v2z" />
+    </group>
+    <!-- The SyncUp badge: SyncUp's black circle and white mark, with a white ring to stand off the blue. -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M68,53.5a14.5,14.5 0,1 1,0 29a14.5,14.5 0,1 1,0 -29z" />
+    <path android:fillColor="#FF000000" android:pathData="M68,56a12,12 0,1 1,0 24a12,12 0,1 1,0 -24z" />
+    <group android:scaleX="0.75" android:scaleY="0.75" android:translateX="59" android:translateY="59">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M12,6V9l4,-4 -4,-4v3c-4.42,0 -8,3.58 -8,8 0,1.57 0.46,3.03 1.24,4.26L6.7,14.8c-0.45,-0.83 -0.7,-1.79 -0.7,-2.8 0,-3.31 2.69,-6 6,-6zM18.76,7.74L17.3,9.2c0.44,0.84 0.7,1.79 0.7,2.8 0,3.31 -2.69,6 -6,6v-3l-4,4 4,4v-3c4.42,0 8,-3.58 8,-8 0,-1.57 -0.46,-3.03 -1.24,-4.26z" />
+    </group>
+</vector>

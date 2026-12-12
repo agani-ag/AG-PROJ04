@@ -1100,9 +1100,9 @@ private fun mainTools(radioAvailable: Boolean, cloudinary: Boolean = false): Lis
             running = watch != null, status = watch),
         ToolDef(HomeTool.CHANNELS, Icons.Rounded.LiveTv, "Channels", "Channels", ToolTint.GREEN, "Media", "TV channels from an M3U link", "tv iptv m3u live"),
     ) + listOfNotNull(
-        // Tools → Remote (user, 2 Dec 2026): my TV and phones together over SyncUp Live — only once a TV is signed in
-        // to the account (never on the TV itself).
-        if (com.agani.syncup.about.AboutYou.signedIn && com.agani.syncup.devices.MyDevices.accountHasTv &&
+        // Tools → Remote (user, 2 Dec 2026): my TV and phones together over SyncUp Live — only while one of my TVs has
+        // SyncUp open right now (user, 12 Dec 2026), never on the TV itself.
+        if (com.agani.syncup.about.AboutYou.signedIn && com.agani.syncup.devices.MyDevices.tvOnline &&
             !com.agani.syncup.home.TvMode.isTv(LocalContext.current)) ToolDef(HomeTool.REMOTE, Icons.Rounded.SettingsRemote, "Remote", "Remote", ToolTint.INDIGO, "Media",
             "Control your TV, send to your devices", "tv remote control devices send cast continue other phone",
             status = com.agani.syncup.devices.MyDevices.online.size.takeIf { it > 0 }?.let { "$it device${if (it == 1) "" else "s"} open" }) else null,

@@ -42,7 +42,7 @@ object TalkSend {
 
     /** What's going up right now ("Sending 2 of 3…"), or null. */
     var status by mutableStateOf<String?>(null)
-        private set
+        internal set
 
     /**
      * Send [items] to [targets] (the file, or with [asLink] just its link). Runs on after the sheet closes. [caption]: words
@@ -118,6 +118,7 @@ object TalkSend {
     private fun mimeOf(item: SendItem): String = when {
         item.kind == "video" -> "video/mp4"
         item.kind == "audio" -> "audio/mpeg"
+        item.kind == "file" -> "application/octet-stream"
         item.gif -> "image/gif"
         else -> "image/jpeg"
     }
@@ -157,7 +158,7 @@ object TalkSend {
     }
 
     /** Post [body] to a chat or a group chat; the message as sent. */
-    private suspend fun post(context: Context, t: TalkTarget, body: JsonObject): PesuMessageDto? {
+    internal suspend fun post(context: Context, t: TalkTarget, body: JsonObject): PesuMessageDto? {
         if (t.group != null) {
             return groupPost(context, "pesu/groups/${t.group}/send", body).getAsJsonObject("message")
                 ?.let { com.google.gson.Gson().fromJson(it, PesuMessageDto::class.java) }

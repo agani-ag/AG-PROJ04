@@ -33,12 +33,15 @@ class SyncUpApp : Application() {
             override fun onStop(owner: LifecycleOwner) {
                 AppLock.onBackground()
                 com.agani.syncup.usage.UsageTime.onBackground(this@SyncUpApp)
+                com.agani.syncup.pesu.TalkBattery.onBackground()
             }
 
             override fun onStart(owner: LifecycleOwner) {
                 AppLock.onForeground()
                 // Usage time: SyncUp came on screen (counted only while signed in).
                 com.agani.syncup.usage.UsageTime.onForeground(this@SyncUpApp)
+                // Talk battery sharing (only while it's on): the level every minute while SyncUp is open.
+                com.agani.syncup.pesu.TalkBattery.onForeground(this@SyncUpApp)
             }
         })
     }

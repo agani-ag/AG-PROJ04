@@ -35,6 +35,7 @@ object ChatNotices {
     /** A Talk chat was seen: its notification goes. */
     fun clearTalk(context: Context, chatId: Long) {
         runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(TALK_TAG, chatId.toInt()) }
+        com.agani.syncup.pesu.TalkNotify.forget(context, false, chatId)
     }
 
     /** The chat ([group]: a group chat) was opened: "… reacted ❤️ to your message" goes too. */

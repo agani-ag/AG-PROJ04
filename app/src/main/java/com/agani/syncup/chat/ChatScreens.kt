@@ -401,6 +401,68 @@ fun PictureViewer(url: String, onClose: () -> Unit, gif: Boolean, video: Boolean
     }
 }
 
+/** One picture in [PictureGallery]: its link, GIF / looping-MP4 or not, shape, and who sent it when. */
+data class GalleryPicture(val url: String, val gif: Boolean, val video: Boolean, val ratio: Float, val title: String, val subtitle: String)
+
+/**
+ * Every picture of a chat full screen (user, 12 Dec 2026: "like WhatsApp — swipe left and right to see all the chat's
+ * images"): starts at [start], swipe for the others, pinch to zoom (swiping waits until it's back to normal size).
+ * Who sent it and when at the top, "3 of 12", and Forward for the one on screen.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun PictureGallery(pictures: List<GalleryPicture>, start: Int, onClose: () -> Unit, onForward: ((Int) -> Unit)? = null) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = start.coerceIn(0, (pictures.size - 1).coerceAtLeast(0))) { pictures.size }
+        val zoomed = remember { androidx.compose.runtime.mutableStateMapOf<Int, Boolean>() }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            androidx.compose.foundation.pager.HorizontalPager(
+                state = pager,
+                userScrollEnabled = zoomed[pager.currentPage] != true,
+                beyondViewportPageCount = 1,
+                key = { pictures[it].url + "#" + it },
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val p = pictures[page]
+                var scale by remember { mutableStateOf(1f) }
+                var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                // Back to normal size when it's swiped away.
+                LaunchedEffect(pager.currentPage) { if (pager.currentPage != page) { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero; zoomed[page] = false } }
+                val zoom = rememberTransformableState { z, pan, _ ->
+                    scale = (scale * z).coerceIn(1f, 5f)
+                    offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero
+                    zoomed[page] = scale > 1.01f
+                }
+                val mod = Modifier.fillMaxSize().transformable(zoom, canPan = { scale > 1f })
+                    .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
+                when {
+                    p.gif && p.video -> Box(mod, contentAlignment = Alignment.Center) {
+                        // Only the one on screen plays.
+                        if (pager.currentPage == page) com.agani.syncup.ui.GifVideo(p.url, Modifier.fillMaxWidth().aspectRatio(p.ratio.coerceIn(0.3f, 3f)), badge = false)
+                    }
+                    p.gif -> com.agani.syncup.ui.AnimatedGif(p.url, mod, badge = false)
+                    else -> AsyncImage(model = sized(p.url, 2000), contentDescription = "Photo", contentScale = ContentScale.Fit, modifier = mod)
+                }
+            }
+            val now = pictures.getOrNull(pager.currentPage)
+            Row(
+                Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .45f)).windowInsetsPadding(WindowInsets.safeDrawing).padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BarIcon(Icons.Rounded.Close, "Close", tint = Color.White, onClick = onClose)
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    if (now != null) {
+                        Text(now.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(now.subtitle + if (pictures.size > 1) "  ·  ${pager.currentPage + 1} of ${pictures.size}" else "",
+                            color = Color.White.copy(alpha = .75f), fontSize = 12.5.sp, maxLines = 1)
+                    }
+                }
+                if (onForward != null) BarIcon(Icons.Rounded.Shortcut, "Forward", tint = Color.White, onClick = { onForward(pager.currentPage) })
+            }
+        }
+    }
+}
+
 // ============================================================================================== agents' inbox
 private val AVATAR = listOf(0xFF2563EB, 0xFF16A34A, 0xFF7C3AED, 0xFFDB2777, 0xFFEA580C, 0xFF059669, 0xFF4F46E5, 0xFFC026D3)
 

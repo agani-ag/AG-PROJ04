@@ -15,6 +15,21 @@ data class PesuMeDto(
     val agreed: Boolean = true,
     /** Switched on: 18+ by the account's date of birth (an account's ID is off until then). */
     val active: Boolean = true,
+    /** Battery sharing (TalkBattery): "" off, "people" = my People connections, "chats" = everyone I chat with. */
+    @SerializedName("battery_share") val batteryShare: String = "",
+    /** Locked chats (TalkLock): a Talk chat PIN is set. */
+    @SerializedName("lock_pin") val lockPin: Boolean = false,
+)
+
+/**
+ * Their battery in a 1:1 chat's header and info page (TalkBattery): [level] + [charging] as of [atMs]; or only
+ * [hint] — they share it with me, but I don't share mine (the fair-swap invite). Null in the chat: nothing to show.
+ */
+data class PesuBatteryDto(
+    val level: Int? = null,
+    val charging: Boolean = false,
+    @SerializedName("at_ms") val atMs: Long = 0,
+    val hint: Boolean = false,
 )
 
 /** Someone else. [gone]: suspended, can't get messages. */
@@ -145,6 +160,10 @@ data class PesuChatDto(
     @SerializedName("peer_read") val peerRead: Long = 0,
     /** They reacted to one of my messages after the last message: "Kavi reacted ❤️ to …" (no unread count). */
     val reacted: PesuReactedDto? = null,
+    /** Their battery (only in a chat's own answer, not the list). */
+    @SerializedName("peer_battery") val peerBattery: PesuBatteryDto? = null,
+    /** I locked it (TalkLock): out of the list until opened; its notifications say only "1 new message". */
+    val locked: Boolean = false,
 )
 
 data class PesuReactedDto(

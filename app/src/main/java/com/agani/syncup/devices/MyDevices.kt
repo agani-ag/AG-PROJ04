@@ -46,12 +46,16 @@ data class Incoming(val from: String, val kind: String, val text: String = "", v
  * nothing reaches anyone else's devices.
  */
 object MyDevices {
+    private const val BEAT_MS = 60_000L
+    private const val STALE_MS = 150_000L
     private val DPAD_KEYS = setOf(
         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
     )
     val online = mutableStateListOf<OtherDevice>()
-    /** The account has a TV (from the server's user, or one that said "here" just now): Tools → Remote shows. */
+    /** A TV of mine has SyncUp open right now (user, 12 Dec 2026: the Remote shows only then). */
+    val tvOnline: Boolean get() = online.any { it.tv }
+    /** The account has a TV (from the server's user, or one that said "here" just now). */
     var accountHasTv by mutableStateOf(false)
     var incoming by mutableStateOf<Incoming?>(null)
     /** MainActivity: go to the main page (the remote's Home). */
@@ -79,6 +83,22 @@ object MyDevices {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
+        // Going to the background: my other devices hear "bye" (their Remote goes at once), and this list starts again.
+        Live.onClosing {
+            acctRoom?.let { Live.publish(it, base("bye")) }
+            online.clear()
+        }
+        // While open: "here" again every minute, and devices not heard from for a while are dropped — a TV switched
+        // off or off the internet can't say "bye".
+        val beat = android.os.Handler(android.os.Looper.getMainLooper())
+        beat.postDelayed(object : Runnable {
+            override fun run() {
+                if (available) announce()
+                val stale = System.currentTimeMillis() - STALE_MS
+                online.removeAll { it.seenMs < stale }
+                beat.postDelayed(this, BEAT_MS)
+            }
+        }, BEAT_MS)
         // Same Wi-Fi: the remote's messages that came straight here (the key is this TV's own, so they're for it).
         LocalLink.onMessage = { d -> if (d.optString("op") == "cmd") run(d) }
         androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
@@ -180,6 +200,7 @@ object MyDevices {
                 online.sortWith(compareByDescending<OtherDevice> { it.tv }.thenBy { it.name.lowercase() })
             }
             "roll" -> announce()
+            "bye" -> online.removeAll { it.dev == from }
             "cmd" -> if (d.optString("to") == myDev) run(d)
         }
     }

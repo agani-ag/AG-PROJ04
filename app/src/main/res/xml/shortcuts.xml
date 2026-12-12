@@ -53,4 +53,10 @@
             <extra android:name="extra_shortcut" android:value="walkie" />
         </intent>
     </shortcut>
+    <!-- Share → Talk (user, 12 Dec 2026): a "Talk" target in the share menu's top row (Android draws SyncUp's own mark
+         on its bottom right). The shortcut itself is pushed by pesu/TalkShare.kt once the person has a Talk ID. -->
+    <share-target android:targetClass="com.agani.syncup.pesu.TalkShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="com.agani.syncup.category.TALK_SHARE" />
+    </share-target>
 </shortcuts>

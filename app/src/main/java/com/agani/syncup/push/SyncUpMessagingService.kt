@@ -28,6 +28,11 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             com.agani.syncup.cloud.CloudEvents.received(message.data["what"])
             return
         }
+        // Someone opened my Talk chat and my battery there is getting old: send it now (only while sharing is on).
+        if (message.data["type"] == "battery") {
+            runCatching { kotlinx.coroutines.runBlocking { com.agani.syncup.pesu.TalkBattery.report(applicationContext, force = true) } }
+            return
+        }
         if (message.data["type"] == "sync") {
             com.agani.syncup.sync.SyncPingWorker.enqueue(applicationContext, message.data["what"])
             return
@@ -219,6 +224,8 @@ class SyncUpMessagingService : FirebaseMessagingService() {
 
     /** One notification per Pesu chat (a newer message replaces it). Tap: Tools → Pesu → that chat. */
     private fun showPesu(n: com.agani.syncup.pesu.PesuNotice) {
+        // A message: a conversation with Reply and Mark as read (pesu/TalkNotify.kt).
+        if (!n.reaction && !n.lines.isNullOrEmpty()) return com.agani.syncup.pesu.TalkNotify.showChat(this, n.chatId, n.title, n.lines, n.count)
         val mgr = getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             mgr.createNotificationChannel(NotificationChannel(PESU_CHANNEL_ID, "Talk messages", NotificationManager.IMPORTANCE_HIGH))

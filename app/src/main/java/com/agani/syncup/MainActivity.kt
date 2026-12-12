@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1087,6 +1088,9 @@ class MainActivity : FragmentActivity() {
 
         // The app opens straight into the browser. Login is optional and only adds SyncUp features.
         val loggedIn = state.isLoggedIn && state.user != null
+        // Cloud of their own: Talk's 📎 offers "Cloud" (user, 12 Dec 2026).
+        val myCloud = loggedIn && state.user?.hasCloudinary == true
+        SideEffect { com.agani.syncup.cloud.CloudSession.mine = myCloud }
 
         // About you (date of birth, gender): the account's when signed in, the phone's otherwise; signing in fills
         // what the account doesn't have yet from the phone.

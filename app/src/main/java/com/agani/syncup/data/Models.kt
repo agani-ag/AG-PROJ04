@@ -67,6 +67,7 @@ fun formatPhone(raw: String): String =
 
 /** Add / change email or phone (needs the current password) or set the username. Null = unchanged. */
 data class ProfileUpdateRequest(
+    val name: String? = null,
     val email: String? = null,
     val phone: String? = null,
     val username: String? = null,

@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -247,6 +248,13 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
     var query by rememberSaveable { mutableStateOf("") }
     /** The type filter: all | photos | videos | audio | documents | other (only kinds the folder has are offered). */
     var kind by rememberSaveable { mutableStateOf("all") }
+    /**
+     * Every file, whatever folder it's in (user, 12 Dec 2026: "see overall Photos, Videos, Documents, Others"):
+     * photos | videos | documents | others; null = folder by folder.
+     */
+    var overall by rememberSaveable { mutableStateOf<String?>(null) }
+    // Send to Talk (user, 12 Dec 2026): these files, to the chats picked in Talk's sheet.
+    var toTalk by remember { mutableStateOf<List<CloudItem>?>(null) }
     var sheetFile by remember { mutableStateOf<CloudItem?>(null) }
     var viewer by remember { mutableStateOf<Pair<List<CloudItem>, Int>?>(null) }
     var showAdd by remember { mutableStateOf(false) }
@@ -306,14 +314,15 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
 
     val src = source
     val here = path
-    LaunchedEffect(here) { selected = emptySet(); kind = "all" }
-    LaunchedEffect(src, here, reload, CloudUploads.finished, CloudTransfers.finished) {
+    LaunchedEffect(here, overall) { selected = emptySet(); kind = "all" }
+    LaunchedEffect(src, here, overall, reload, CloudUploads.finished, CloudTransfers.finished) {
         if (src == null || here == null) return@LaunchedEffect
         val silent = quiet && page != null
         quiet = false
         if (!silent) loading = true
         listError = null
-        runCatching { src.list(here) }
+        val every = overall != null
+        runCatching { if (every) CloudPage(folders = emptyList(), files = src.everyFile()) else src.list(here) }
             .onSuccess { page = it }
             .onFailure { if (!silent) listError = it.message ?: "Couldn't open this folder." }
         loading = false
@@ -328,6 +337,7 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
         return true
     }
     fun leave() {
+        if (overall != null) { overall = null; page = null; return }  // back to the folders first
         if (!goUp()) onBack()
     }
     /** Refresh (user, 5 Dec 2026: every Cloud screen, so a changed name shows): this folder, read fresh. */
@@ -405,11 +415,18 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
     }
     val kinds = remember(matching) { matching?.groupingBy { it.kind }?.eachCount().orEmpty() }
     val showing = if (kind in kinds) kind else "all"
-    val shown = remember(page, sort, query, matching, showing) {
+    val inView: (CloudItem) -> Boolean = { f ->
+        when (overall) {
+            null -> showing == "all" || f.kind == showing
+            "others" -> f.kind == "audio" || f.kind == "other"
+            else -> f.kind == overall
+        }
+    }
+    val shown = remember(page, sort, query, matching, showing, overall) {
         val pg = page
         if (pg == null || matching == null) null else {
             val q = query.trim().lowercase()
-            val files = matching.filter { showing == "all" || it.kind == showing }.let { fs ->
+            val files = matching.filter(inView).let { fs ->
                 when (sort) {
                     "name" -> fs.sortedBy { it.name.lowercase() }
                     "size" -> fs.sortedByDescending { it.bytes }
@@ -444,6 +461,7 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                 "${selected.size} selected", onBack = { selected = emptySet() }, subtitle = fmtSize(picked.sumOf { it.bytes }),
             ) {
                 BarIcon(Icons.Rounded.SelectAll, "Select all") { selected = shown?.files?.map { it.key }.orEmpty().toSet() }
+                BarIcon(Icons.AutoMirrored.Rounded.Send, "Send to Talk") { toTalk = picked }
                 BarIcon(Icons.Rounded.Download, "Download") {
                     picked.forEach { download(context, it) }
                     selected = emptySet()
@@ -475,17 +493,29 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
             }
             tabs?.invoke()
             if (src != null && here != null) {
-                Breadcrumbs(rootLabel, src.root, here) { path = it; page = null }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VIEWS.forEach { (id, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = overall == id,
+                            onClick = { if (overall != id) { overall = id; page = null } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (overall == null) Breadcrumbs(rootLabel, src.root, here) { path = it; page = null }
             }
             if (searching) {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, singleLine = true,
-                    placeholder = { Text("Search this folder") },
+                    placeholder = { Text(if (overall != null) "Search every folder" else "Search this folder") },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             // The type filter: only when the folder has more than one kind of file.
-            if (kinds.size > 1) {
+            if (overall == null && kinds.size > 1) {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -551,7 +581,12 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                     if (shown.folders.isEmpty() && shown.files.isEmpty() && !loading) item(span = full) {
                         Box(Modifier.fillMaxWidth().heightIn(min = 320.dp)) {
                             EmptyState(
-                                Icons.Rounded.Cloud, if (query.isNotBlank()) "Nothing matches" else "Nothing here yet",
+                                Icons.Rounded.Cloud,
+                                when {
+                                    query.isNotBlank() -> "Nothing matches"
+                                    overall != null -> "No ${VIEWS.first { it.first == overall }.second.lowercase()} yet"
+                                    else -> "Nothing here yet"
+                                },
                                 if (query.isNotBlank()) null else "Tap + to upload photos, videos or files.",
                             )
                         }
@@ -600,7 +635,7 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                     modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 ) { ButtonText(Icons.Rounded.ContentCopy, "Copy ${picked.size} to Shared") }
             }
-        } else if (selected.isEmpty() && src != null && here != null && page != null) {
+        } else if (selected.isEmpty() && overall == null && src != null && here != null && page != null) {
             FloatingActionButton(
                 onClick = { showAdd = true },
                 containerColor = cs.primary, contentColor = cs.onPrimary,
@@ -706,13 +741,17 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
                     sheetFile = null
                     download(context, f)
                 }
+                SheetRow(Icons.AutoMirrored.Rounded.Send, "Send to Talk", "To one or more of your chats") {
+                    sheetFile = null
+                    toTalk = listOf(f)
+                }
                 if (canShare) {
                     SheetRow(Icons.Rounded.ContentCopy, "Copy to Shared", "Into a station's shared folder") {
                         sheetFile = null
                         toShared = ShareRequest.files(listOf(f))
                     }
                 }
-                SheetRow(Icons.Rounded.CheckCircle, "Select", "Pick more files to copy, download or delete together") {
+                SheetRow(Icons.Rounded.CheckCircle, "Select", "Pick more files to send, copy, download or delete together") {
                     sheetFile = null
                     selected = setOf(f.key)
                 }
@@ -810,6 +849,13 @@ private fun MyFilesScreen(onBack: () -> Unit, tabs: (@Composable () -> Unit)?, s
     }
 
     if (showStorage) StorageSheet(source = src, onDismiss = { showStorage = false })
+
+    toTalk?.let { files ->
+        com.agani.syncup.pesu.TalkShareSheet(
+            com.agani.syncup.pesu.TalkSharePayload(cloud = files),
+            onDismiss = { toTalk = null; selected = emptySet() },
+        )
+    }
 
     toShared?.let { req ->
         SharedFolderPicker(
@@ -1114,6 +1160,9 @@ private fun FolderRow(
 }
 
 /** The type filter's kinds, in order (CloudItem.kind). */
+/** The page's views: folder by folder, or every file of a kind, whatever folder it's in ("others" = sound + the rest). */
+internal val VIEWS = listOf(null to "Folders", "photos" to "Photos", "videos" to "Videos", "documents" to "Documents", "others" to "Others")
+
 private val KINDS = listOf("photos" to "Photos", "videos" to "Videos", "audio" to "Audio", "documents" to "Documents", "other" to "Other")
 
 /** One choice of the type filter, with how many files it has. */
@@ -1132,7 +1181,7 @@ private fun KindChip(label: String, count: Int, selected: Boolean, onClick: () -
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileTile(f: CloudItem, checked: Boolean? = null, onOpen: () -> Unit, onMenu: () -> Unit) {
+internal fun FileTile(f: CloudItem, checked: Boolean? = null, onOpen: () -> Unit, onMenu: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(
         Modifier.clip(RoundedCornerShape(14.dp))

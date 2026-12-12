@@ -88,9 +88,18 @@ object Live {
         app = context.applicationContext
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) { foreground = true; ensure() }
-            override fun onStop(owner: LifecycleOwner) { foreground = false; close() }
+            override fun onStop(owner: LifecycleOwner) {
+                foreground = false
+                closing.forEach { runCatching { it() } }  // last words first (e.g. "bye" to my other devices)
+                close()
+            }
         })
     }
+
+    private val closing = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    /** SyncUp is going to the background: said just before the connection closes (main thread). */
+    fun onClosing(fn: () -> Unit) { closing += fn }
 
     /** The relay's address from the server's config ("" = none). */
     fun setUrl(context: Context, value: String) {

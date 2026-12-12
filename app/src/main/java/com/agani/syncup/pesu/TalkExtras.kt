@@ -82,7 +82,7 @@ internal fun ForwardSheet(m: PesuMessageDto, fromChat: Long?, fromGroup: Long?, 
         Pesu.refresh(context)
         Pesu.refreshGroups(context)
     }
-    val open = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone }
+    val open = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone && (!it.locked || TalkLock.open) }
     WatchPresence(open.map { it.peer.code })
     val picked = chats.size + groups.size
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -156,7 +156,8 @@ private fun PickRow(title: String, sub: String?, on: Boolean, enabled: Boolean, 
  * and group chat (on the server; blocked people's left out). Tap a message to open its chat right at it.
  */
 @Composable
-internal fun TalkSearchPage(onBack: () -> Unit, onOpenChat: (Long, Long?) -> Unit, onOpenGroup: (Long, Long?) -> Unit) {
+internal fun TalkSearchPage(onBack: () -> Unit, onOpenChat: (Long, Long?) -> Unit, onOpenGroup: (Long, Long?) -> Unit,
+                            onLocked: () -> Unit = {}) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     var q by remember { mutableStateOf("") }
@@ -168,6 +169,8 @@ internal fun TalkSearchPage(onBack: () -> Unit, onOpenChat: (Long, Long?) -> Uni
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     LaunchedEffect(q) {
         val t = q.trim()
+        // The Talk chat PIN typed here opens the locked chats (TalkLock) — nothing on screen says so.
+        if (TalkLock.isPin(context, t) && (Pesu.chats + Pesu.requests).any { it.locked }) { TalkLock.open = true; onLocked(); return@LaunchedEffect }
         if (t.length < 2) { result = null; error = null; return@LaunchedEffect }
         delay(400)
         busy = true

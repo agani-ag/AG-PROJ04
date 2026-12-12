@@ -151,14 +151,9 @@
             android:noHistory="true"
             android:label="@string/app_name"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <!-- SyncUp's own QR links (https://…/go/<kind>/<code>/): opened by SyncUp, even from the phone's camera.
-                 Verified by the server's /.well-known/assetlinks.json (App Links). -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="microman2000.pythonanywhere.com" android:pathPrefix="/go/" />
-            </intent-filter>
+            <!-- No App Link for the server's /go/ pages (removed in release 15, the user's call): a SyncUp link tapped
+                 in another app opens in the browser, not in SyncUp. SyncUp's own scanner and its own browser still open
+                 them in the app. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -364,6 +359,26 @@
             </intent-filter>
         </activity>
 
+        <!-- "Share → Talk" from any app (user, 12 Dec 2026): photos, any file (one or many), WhatsApp messages, any text.
+             Talk's send sheet opens over that app and closes after Send. Its icon: Talk's bubble + a small SyncUp mark. -->
+        <activity
+            android:name=".pesu.TalkShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:icon="@drawable/ic_talk_share"
+            android:roundIcon="@drawable/ic_talk_share"
+            android:label="@string/talk_share_target"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.AGHub.ShareSheet">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <!-- Reminders: local alarm fire + reschedule after reboot -->
         <receiver
             android:name=".reminders.ReminderReceiver"
@@ -382,6 +397,10 @@
             android:name=".calendar.CalendarAlarmReceiver"
             android:exported="false" />
 
+        <!-- Talk: Reply and Mark as read right from a message's notification (pesu/TalkNotify.kt). -->
+        <receiver
+            android:name=".pesu.TalkNotifyReceiver"
+            android:exported="false" />
         <!-- People (Settings → People): Done on a to-do someone gave me, from its notification. -->
         <receiver
             android:name=".people.PeopleDoneReceiver"

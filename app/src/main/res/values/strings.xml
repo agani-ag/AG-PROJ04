@@ -2,6 +2,7 @@
     <string name="app_name">SyncUp</string>
     <string name="share_to_download">Download with SyncUp</string>
     <string name="quick_share_target">SyncUp Share</string>
+    <string name="talk_share_target">Talk</string>
     <string name="syncup_share_tile">SyncUp Share</string>
     <!-- Launcher shortcuts (long-press the app icon) -->
     <string name="shortcut_new_tab">New tab</string>

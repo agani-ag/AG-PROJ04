@@ -63,6 +63,11 @@ interface CloudSource {
     suspend fun createFolder(path: String)
     suspend fun deleteFolder(path: String)
     /**
+     * Every file, in every folder (user, 12 Dec 2026: "see overall Photos, Videos, Documents, Others", and Cloud in
+     * Talk's 📎): the person's whole own folder, or — Everything — the whole of Cloudinary.
+     */
+    suspend fun everyFile(): List<CloudItem>
+    /**
      * Refresh (user, 5 Dec 2026: "a file name change shows when I tap Refresh"): what was read from Cloudinary a
      * moment ago is read again on the next [list], so the folder is as it is right now.
      */
@@ -360,9 +365,36 @@ class OwnSource(private val context: Context, private val access: CloudAccess) :
         server(context) { api.cloudFolderCreate(it, mapOf("folder" to rel(path))) }
     }
 
+    override suspend fun everyFile(): List<CloudItem> {
+        val seen = cloudinary() ?: return walkEvery(this, root)
+        val gone = gone.toSet()
+        val out = LinkedHashMap<String, CloudItem>()
+        for (f in added) if (f.item.publicId !in gone) out[f.item.publicId] = f.item  // just uploaded here: the server's name
+        for (f in seen.found) {
+            if (f.item.publicId in gone || f.item.publicId in out) continue
+            val name = seen.listed[f.item.publicId]
+            out[f.item.publicId] = if (name != null) f.item.copy(name = name) else f.item.copy(readOnly = true)
+        }
+        return out.values.toList()
+    }
+
     override suspend fun deleteFolder(path: String) {
         server(context) { api.cloudFolderDelete(it, mapOf("folder" to rel(path))) }
     }
+}
+
+/** Every file under [start], folder by folder (when Cloudinary's search can't be read): at most 60 folders. */
+internal suspend fun walkEvery(source: CloudSource, start: String): List<CloudItem> {
+    val out = mutableListOf<CloudItem>()
+    val todo = ArrayDeque(listOf(start))
+    var opened = 0
+    while (todo.isNotEmpty() && opened < 60) {
+        val pg = source.list(todo.removeFirst())
+        opened++
+        out += pg.files
+        pg.folders.forEach { todo.addLast(it.path) }
+    }
+    return out
 }
 
 /** How long what a Cloudinary search found is used before it's read again. */
@@ -466,17 +498,24 @@ class AdminSource(private val context: Context, private val creds: CloudCreds) :
      * How many files each subfolder of [path] holds, at any depth: one Cloudinary search of everything under
      * [path] (up to 5,000 files — beyond that nothing is counted), through a search link this phone signs.
      */
-    private fun counts(path: String): Map<String, Int>? {
+    private fun counts(path: String): Map<String, Int>? =
+        subtree(path)?.let { folderCounts(path, it + added, gone.toSet()) }
+
+    /** Every file under [path] ("" = all of Cloudinary), from one search (kept [FRESH_MS]); null = over 5,000. */
+    private fun subtree(path: String): List<Found>? {
         val now = System.currentTimeMillis()
-        val cached = under[path]?.takeIf { now - it.first < FRESH_MS }
-        val found = if (cached != null) cached.second else {
-            val field = if (folderMode == "fixed") "folder" else "asset_folder"
-            val query = JSONObject().put("max_results", 500)
-            if (path.isNotEmpty()) query.put("expression", "$field:${searchTerm(path)}/*")
-            readSearch(CloudHttp.searchLink(creds.cloudName, creds.apiSecret, query.toString()), folderMode == "fixed", pages = 10)
-                .also { under[path] = now to it }
-        }
-        return found?.let { folderCounts(path, it + added, gone.toSet()) }
+        under[path]?.takeIf { now - it.first < FRESH_MS }?.let { return it.second }
+        val field = if (folderMode == "fixed") "folder" else "asset_folder"
+        val query = JSONObject().put("max_results", 500)
+        if (path.isNotEmpty()) query.put("expression", "$field:${searchTerm(path)}/*")
+        return readSearch(CloudHttp.searchLink(creds.cloudName, creds.apiSecret, query.toString()), folderMode == "fixed", pages = 10)
+            .also { under[path] = now to it }
+    }
+
+    override suspend fun everyFile(): List<CloudItem> = withContext(Dispatchers.IO) {
+        val found = subtree("") ?: throw CloudException("There are too many files in the cloud to show them all together. Open a folder instead.")
+        val gone = gone.toSet()
+        (added + found).filter { it.item.publicId !in gone }.distinctBy { it.item.resourceType + "|" + it.item.publicId }.map { it.item }
     }
 
     private fun listDynamic(path: String): List<CloudItem> {
@@ -701,6 +740,9 @@ class AdminSource(private val context: Context, private val creds: CloudCreds) :
  */
 object CloudSession {
     @Volatile private var creds: CloudCreds? = null
+
+    /** This account has Cloud of its own (Own folder or Everything): Talk's 📎 offers "Cloud" (set by MainActivity). */
+    var mine by androidx.compose.runtime.mutableStateOf(false)
 
     fun clear() {
         creds = null
