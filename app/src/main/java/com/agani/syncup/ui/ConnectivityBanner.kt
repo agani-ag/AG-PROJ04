@@ -50,7 +50,7 @@ fun rememberIsOnline(): State<Boolean> {
     DisposableEffect(context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { online.value = true; com.agani.syncup.data.ApiClient.networkChanged() }
+            override fun onAvailable(network: Network) { online.value = true }
             override fun onLost(network: Network) { online.value = isNetworkAvailable(context) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 online.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

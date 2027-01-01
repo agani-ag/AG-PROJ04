@@ -1,6 +1,8 @@
 package com.agani.syncup.live
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -32,6 +34,7 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The server's ticket for the relay (GET live/ticket). */
 data class LiveTicketDto(
@@ -83,6 +86,12 @@ object Live {
     @Volatile private var generation = 0
     private var retry: Job? = null
     private var attempts = 0
+    /** Between two tries: nothing happens until the wait is over ([hurry] ends it). */
+    @Volatile private var sleeping = false
+    /** How many need the connection this moment ([awaitOn]). */
+    private val waiting = AtomicInteger()
+    /** The network the connection was made on. */
+    @Volatile private var via: Network? = null
 
     fun init(context: Context) {
         if (::app.isInitialized) return
@@ -100,6 +109,31 @@ object Live {
                 if (holds.isEmpty()) close()
             }
         })
+        watchNetwork()
+    }
+
+    /** Another network (Wi-Fi came, mobile data took over, back from a lift): what was open on the old one is dead or soon
+     *  will be, so connect again at once. Before (found 1 Jan 2027) the next try could be a minute away, and a call made
+     *  meanwhile ended with "No connection". */
+    private fun watchNetwork() {
+        runCatching {
+            connectivity()?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    ApiClient.networkChanged()
+                    main.post {
+                        if (!wanted || url.isBlank()) return@post
+                        if (sleeping || (socket != null || retry?.isActive == true) && via != network) { attempts = 0; reconnect() }
+                    }
+                }
+            })
+        }
+    }
+
+    private fun connectivity() = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    /** Somebody needs it now: don't sit out the wait between two tries. */
+    private fun hurry() {
+        if (sleeping && wanted) { attempts = 0; reconnect() }
     }
 
     private val holds = ConcurrentHashMap.newKeySet<String>()
@@ -122,10 +156,16 @@ object Live {
     }
 
     /** Wait until it's connected (it may just be starting), at most [ms]. */
-    suspend fun awaitOn(ms: Long = 10_000): Boolean = withTimeoutOrNull(ms) {
-        while (state != State.ON || socket == null) delay(50)
-        true
-    } ?: false
+    suspend fun awaitOn(ms: Long = 10_000): Boolean {
+        waiting.incrementAndGet()
+        main.post { hurry() }
+        return try {
+            withTimeoutOrNull(ms) {
+                while (state != State.ON || socket == null) delay(50)
+                true
+            } ?: false
+        } finally { waiting.decrementAndGet() }
+    }
 
     private val closing = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
@@ -195,6 +235,7 @@ object Live {
         generation++
         retry?.cancel()
         retry = null
+        sleeping = false
         socket?.close(1000, "bye")
         socket = null
         state = State.OFF
@@ -210,6 +251,7 @@ object Live {
     }
 
     private suspend fun open(gen: Int) {
+        via = connectivity()?.activeNetwork
         val ticket = runCatching { ticket(app) }.getOrNull()
         if (gen != generation) return
         if (ticket == null || ticket.ticket.isBlank() || ticket.url.isBlank()) {
@@ -217,19 +259,22 @@ object Live {
             return
         }
         val request = Request.Builder().url(ticket.url + "?ticket=" + URLEncoder.encode(ticket.ticket, "UTF-8")).build()
-        socket = client.newWebSocket(request, Listener(gen))
+        val ws = client.newWebSocket(request, Listener(gen))
+        if (gen == generation) socket = ws else ws.cancel()  // closed or started again meanwhile
     }
 
-    /** Try again a little later (2 s, 4 s … up to a minute) while the app is open. */
+    /** Try again a little later (2 s, 4 s … up to a minute; every second while somebody waits for it) while the app is open. */
     private fun later(gen: Int) {
         if (gen != generation) return
         socket = null
         state = if (wanted && url.isNotBlank()) State.CONNECTING else State.OFF
         if (!wanted || url.isBlank()) return
-        val wait = (2_000L shl attempts.coerceAtMost(5)).coerceAtMost(60_000L)
+        val wait = if (waiting.get() > 0) 1_000L else (2_000L shl attempts.coerceAtMost(5)).coerceAtMost(60_000L)
         attempts++
+        sleeping = true
         retry = scope.launch {
             delay(wait)
+            if (gen == generation) sleeping = false
             if (gen == generation && wanted) {
                 val next = ++generation
                 open(next)
