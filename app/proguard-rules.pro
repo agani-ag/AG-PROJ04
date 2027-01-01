@@ -46,6 +46,15 @@
 -keep class com.agani.syncup.devices.DropDto { *; }
 -keep class com.agani.syncup.devices.Drop*Dto { *; }
 -keep class com.agani.syncup.live.LiveTicketDto { *; }
+# Talk calls: the server's answers about a call are read with Gson.
+-keep class com.agani.syncup.calls.*Dto { *; }
+# The WebRTC library (calls, straight-to-the-computer files): its native side looks these up by name. Without the second
+# line the release app crashes at the first call, a debug build doesn't.
+-keep class org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
+-dontwarn org.webrtc.**
+# Named by JniZero.setJniClassLoader, which nothing calls; the library doesn't ship it, and R8 stops without this line.
+-dontwarn org.jni_zero.JniZeroJni
 # ---- People (Settings → People): its server answers are read with Gson — keep the DTOs whole. ----
 -keep class com.agani.syncup.people.** { *; }
 # Own Songs' play reports waiting to be sent (music/SongPlays.kt) are saved with Gson: field names must stay the same

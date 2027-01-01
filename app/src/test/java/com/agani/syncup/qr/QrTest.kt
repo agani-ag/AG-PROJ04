@@ -32,6 +32,15 @@ class QrTest {
     }
 
     @Test
+    fun aComputersShareCodeParses() {
+        assertEquals("p2p" to "ABC234", Qr.parse("https://microman2000.pythonanywhere.com/share/ABC234/"))
+        assertEquals("p2p" to "ABC234", Qr.parse("syncup://p2p/ABC234"))
+        // /share/… on any other site is that site's own page.
+        assertNull(Qr.parse("https://example.com/share/ABC234/"))
+        assertNull(Qr.parse("https://microman2000.pythonanywhere.com/share/"))
+    }
+
+    @Test
     fun linksAndSchemesParse() {
         assertEquals("decide" to "ABC234", Qr.parse("https://microman2000.pythonanywhere.com/go/decide/ABC234/"))
         assertEquals("drop" to "ABCDEF", Qr.parse("syncup://drop/abcdef"))

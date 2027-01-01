@@ -729,14 +729,16 @@ private fun ConnectSheet(onDismiss: () -> Unit, onCode: (String) -> Unit) {
             Text("Your code: they type it, scan it, or open the link. Or type theirs.", fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp))
             People.me?.code?.let { CodeCard(it, "Anyone with this code can ask to connect — you accept or decline.") }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-                OutlinedTextField(typed, { typed = it.take(20) }, label = { Text("Their code") }, placeholder = { Text("SYNC-ABCD-EFGH") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters), modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("Their code", fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
+                    com.agani.syncup.ui.CodeInput(typed, { typed = it }, 8, onDone = { onCode(typed) })
+                }
                 Spacer(Modifier.width(8.dp))
                 BarIcon(Icons.Rounded.QrCodeScanner, "Scan", onClick = {
                     Qr.scan(context, onCode = { text -> onCode(Qr.parse(text)?.second ?: Qr.syncCodeIn(text) ?: text) })
                 })
             }
-            BigButton("Find", { onCode(typed) }, enabled = Qr.codeOf(typed).length == 8)
+            BigButton("Find", { onCode(typed) }, enabled = typed.length == 8)
         }
     }
 }

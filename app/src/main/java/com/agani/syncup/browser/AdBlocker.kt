@@ -122,8 +122,15 @@ object AdBlocker {
     /** CSS that hides ad boxes on [host] (empty when there are none or the site is exempt). */
     fun cosmeticCss(host: String): String {
         val h = host.lowercase()
-        val css = engine.css(h)
+        val css = engine.css(h) + if (onDomain(h, "gifer.com")) GIFER_HIDE.joinToString("") { "$it{display:none!important}" } else ""
         return if (isYouTube(h)) css + YOUTUBE_HIDE.joinToString("") { "$it{display:none!important}" } else css
+    }
+
+    /** For a page outside the browser's tabs (Talk's GIF screen): hides its ad boxes, once per page. Null = nothing to hide. */
+    fun hideAdsJs(host: String): String? {
+        val css = cosmeticCss(host).ifEmpty { return null }
+        return "(function(){try{if(window.__syncupAds)return;window.__syncupAds=true;var s=document.createElement('style');" +
+            "s.textContent=${org.json.JSONObject.quote(css)};(document.head||document.documentElement).appendChild(s)}catch(e){}})()"
     }
 
     /** YouTube serves its video ads from the same servers as the videos, so it needs [YOUTUBE_JS]. */
@@ -132,6 +139,9 @@ object AdBlocker {
     /** The pages [YOUTUBE_JS] runs on. */
     val YOUTUBE_ORIGINS = setOf("https://www.youtube.com", "https://m.youtube.com", "https://youtube.com", "https://music.youtube.com")
     private val YOUTUBE_HOSTS = listOf("youtube.com", "youtube-nocookie.com")
+
+    /** Gifer keeps a big empty box ("Advertising helps us improve!") where a blocked ad was. */
+    private val GIFER_HIDE = listOf(".page-tag__banner", ".page-media__banner", "div:has(>ins.adsbygoogle)")
 
     /** YouTube's ad slots, sponsored cards and promoted items (mobile and desktop pages). */
     private val YOUTUBE_HIDE = listOf(

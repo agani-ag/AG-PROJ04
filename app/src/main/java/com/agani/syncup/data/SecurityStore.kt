@@ -2,8 +2,6 @@ package com.agani.syncup.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import java.security.MessageDigest
 
 /**
@@ -11,19 +9,11 @@ import java.security.MessageDigest
  * (which clears the auth store) does NOT remove the app lock.
  */
 class SecurityStore(context: Context) {
+    private val app = context.applicationContext
 
-    private val prefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }
+    // Opened once for the whole app (SecurePrefs), so creating a SecurityStore costs nothing.
+    private val prefs: SharedPreferences
+        get() = SecurePrefs.get(app, "secure_prefs")
 
     fun hasPin(): Boolean = !prefs.getString(KEY_PIN, null).isNullOrBlank()
 

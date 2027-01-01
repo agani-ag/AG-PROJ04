@@ -15,7 +15,6 @@ import androidx.compose.runtime.setValue
 import com.agani.syncup.downloads.Downloads
 import com.agani.syncup.downloads.Files
 import com.agani.syncup.quickshare.QuickShare
-import com.google.android.gms.nearby.connection.Payload
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,11 +61,11 @@ object GroupShare {
 
     // ------------------------------------------------------------------ inside
     /** What's coming: a file's name, size, sender and who it's for (the message before the file). */
-    private class Offer(val name: String, val size: Long, val mime: String, val from: String, val to: List<String>, val fromEndpoint: String)
+    private class Offer(val name: String, val size: Long, val mime: String, val from: String, val to: List<String>, val fromToken: String?)
 
     private val offers = HashMap<Long, Offer>()
     /** Files arriving / arrived here (Nearby's temporary copies), by payload id. */
-    private val incoming = HashMap<Long, Payload>()
+    private val incoming = HashMap<Long, GroupInFile>()
     /** Files going out: their open files, by payload id. */
     private val openFiles = HashMap<Long, ParcelFileDescriptor>()
     /** Host: a file passed on → the payload it came in (its temporary copy goes when all are done). */
@@ -100,7 +99,7 @@ object GroupShare {
         val label = if (to.isEmpty()) "everyone" else to.joinToString(", ")
         for (f in picked) {
             val pfd = runCatching { app.contentResolver.openFileDescriptor(f.uri, "r") }.getOrNull() ?: continue
-            val payload = Payload.fromFile(pfd)
+            val payload = GroupPayload.file(pfd)
             val size = f.size.takeIf { it > 0 } ?: pfd.statSize
             openFiles[payload.id] = pfd
             val gf = GroupFile(payload.id, f.name, size, f.mime, from = myName, to = label, incoming = false)
@@ -125,9 +124,9 @@ object GroupShare {
         }
     }
 
-    /** Host: the guests' endpoints among [to] (empty = all), leaving out [except]. */
+    /** Host: the guests' endpoints among [to] (empty = all), leaving out the phone with the token [except]. */
     private fun recipients(to: List<String>, except: String?): List<String> =
-        GroupLink.guestList().filter { (ep, _, name) -> ep != except && (to.isEmpty() || name in to) }.map { it.first }
+        GroupLink.guestList().filter { (_, token, name) -> (except == null || token != except) && (to.isEmpty() || name in to) }.map { it.first }
 
     // ================================================================== saving
     fun save(f: GroupFile) {
@@ -162,18 +161,18 @@ object GroupShare {
             val to = o.optJSONArray("to")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
             val offer = Offer(
                 Files.cleanName(o.optString("name").ifBlank { "File" }), o.optLong("size", -1), o.optString("mime"),
-                o.optString("from"), to, endpointId,
+                o.optString("from"), to, GroupLink.tokenOf(endpointId),
             )
             offers[o.optLong("id")] = offer
             // The file may already be on its way.
             incoming[o.optLong("id")]?.let { arriving(o.optLong("id"), it, offer) }
         }
 
-        override fun onFile(endpointId: String, payload: Payload) {
-            incoming[payload.id] = payload
-            val offer = offers[payload.id] ?: Offer("File", payload.asFile()?.size ?: -1, "", GroupLink.nameOf(endpointId) ?: "Someone", emptyList(), endpointId)
-            offers[payload.id] = offer
-            arriving(payload.id, payload, offer)
+        override fun onFile(endpointId: String, file: GroupInFile) {
+            incoming[file.id] = file
+            val offer = offers[file.id] ?: Offer("File", file.size, "", GroupLink.nameOf(endpointId) ?: "Someone", emptyList(), GroupLink.tokenOf(endpointId))
+            offers[file.id] = offer
+            arriving(file.id, file, offer)
         }
 
         override fun onTransfer(endpointId: String, update: PayloadTransferUpdate) {
@@ -261,18 +260,18 @@ object GroupShare {
     }
 
     /** A file started coming in: list it here if it's for this phone. */
-    private fun arriving(id: Long, payload: Payload, offer: Offer) {
+    private fun arriving(id: Long, file: GroupInFile, offer: Offer) {
         val forMe = !GroupLink.isHost || offer.to.isEmpty() || myName in offer.to
         if (GroupLink.isHost && !forMe) passThrough.add(id)
         if (!forMe || received.any { it.key == id }) return
-        received.add(0, GroupFile(id, offer.name, offer.size.takeIf { it > 0 } ?: (payload.asFile()?.size ?: -1), offer.mime, offer.from, "you", incoming = true))
+        received.add(0, GroupFile(id, offer.name, offer.size.takeIf { it > 0 } ?: file.size, offer.mime, offer.from, "you", incoming = true))
     }
 
     /** Host: a guest's file arrived — pass it on to the others it's for. */
     private fun passOn(id: Long) {
         val offer = offers[id] ?: return
         val payload = incoming[id] ?: return
-        val eps = recipients(offer.to, except = offer.fromEndpoint)
+        val eps = recipients(offer.to, except = offer.fromToken)
         if (eps.isEmpty()) {
             if (id in passThrough) {
                 deleteTemp(payload)
@@ -281,7 +280,7 @@ object GroupShare {
             return
         }
         val pfd = openTemp(payload) ?: return
-        val out = Payload.fromFile(pfd)
+        val out = GroupPayload.file(pfd)
         openFiles[out.id] = pfd
         forwards[out.id] = id
         forwardsLeft[id] = eps.size
@@ -312,16 +311,18 @@ object GroupShare {
     }
 
     @Suppress("DEPRECATION")
-    private fun openTemp(payload: Payload): ParcelFileDescriptor? = runCatching {
-        val pf = payload.asFile() ?: return null
+    private fun openTemp(file: GroupInFile): ParcelFileDescriptor? = runCatching {
+        file.file?.let { return ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
+        val pf = file.payload?.asFile() ?: return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) pf.asUri()?.let { app.contentResolver.openFileDescriptor(it, "r") }
         else pf.asJavaFile()?.let { ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
     }.getOrNull()
 
     @Suppress("DEPRECATION")
-    private fun deleteTemp(payload: Payload) {
+    private fun deleteTemp(file: GroupInFile) {
         runCatching {
-            val pf = payload.asFile() ?: return
+            file.file?.delete()
+            val pf = file.payload?.asFile() ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) pf.asUri()?.let { app.contentResolver.delete(it, null, null) }
             else pf.asJavaFile()?.delete()
         }

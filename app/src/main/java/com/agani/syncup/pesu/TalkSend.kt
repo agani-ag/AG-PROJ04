@@ -219,6 +219,34 @@ object TalkSend {
         ),
     )
 
+    /**
+     * Where a file of Gifer's page really is, or null for anything else. The page takes its script, styles and icons
+     * from a delivery address which Gifer's own firewall refuses (403 since its update of 30 Dec 2026), and without
+     * them it opens empty in every browser. gifer.com has the same files.
+     */
+    fun giferOwnFile(url: String): String? = url.takeIf { it.startsWith(GIFER_DELIVERY) }?.let { "https://gifer.com/" + it.removePrefix(GIFER_DELIVERY) }
+    private const val GIFER_DELIVERY = "https://gifer.b-cdn.net/"
+
+    // Its script is big (800 KB) and never changes under the same name: kept, so the next opening is quick.
+    @Volatile private var giferHttp: okhttp3.OkHttpClient? = null
+    private fun giferClient(context: Context): okhttp3.OkHttpClient = giferHttp ?: synchronized(this) {
+        giferHttp ?: http.newBuilder().cache(okhttp3.Cache(java.io.File(context.cacheDir, "gifer_page"), 4L * 1024 * 1024)).build().also { giferHttp = it }
+    }
+
+    /** For the GIF screen's page: a Gifer file from where it really is ([giferOwnFile]); null = the page gets it itself. Waits: never on the main thread. */
+    fun giferFile(context: Context, url: String, userAgent: String?): android.webkit.WebResourceResponse? {
+        val from = giferOwnFile(url) ?: return null
+        return runCatching {
+            val r = giferClient(context.applicationContext).newCall(okhttp3.Request.Builder().url(from).header("User-Agent", userAgent ?: com.agani.syncup.ui.BROWSER_UA).build()).execute()
+            val body = r.body
+            if (!r.isSuccessful || body == null) { r.close(); return null }
+            val type = body.contentType()
+            // Its icon font is asked for from another address than the page's: the page must be told that's fine.
+            android.webkit.WebResourceResponse(type?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream", type?.charset()?.name() ?: "utf-8",
+                200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), body.byteStream())
+        }.getOrNull()
+    }
+
     /** A Tenor GIF's versions: what its page says (share tags and the files it plays) — never guessed. */
     suspend fun tenorVersions(found: List<com.agani.syncup.browser.DetectedFile>): List<GifVersion> {
         val tenor = found.filter { it.gif && (it.url.contains("tenor.com") || it.url.contains("tenor.co")) }

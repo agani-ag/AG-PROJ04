@@ -80,19 +80,45 @@ class GroupRoom(
 /** Host: someone asked to join (both phones show [code]). */
 class GroupJoinRequest(val endpointId: String, val token: String, val name: String, val code: String)
 
-/** Someone in the group, host first. [quality] = their link's [BandwidthInfo.Quality] (LOW = Bluetooth only). */
-class GroupPerson(val name: String, val token: String, val host: Boolean, val quality: Int)
+/**
+ * Someone in the group, host first. [quality] = their link's [BandwidthInfo.Quality] (LOW = Bluetooth only).
+ * [far]: reached over the internet (not nearby, and not on the host's Wi-Fi). [mobile]: their phone is on mobile data.
+ */
+class GroupPerson(
+    val name: String, val token: String, val host: Boolean, val quality: Int, val far: Boolean = false, val mobile: Boolean = false,
+)
+
+/** How a phone is connected to its group now (the tag on the group bar and beside each person; user, 1 Jan 2027). */
+enum class GroupWay(val label: String) {
+    /** Straight between the phones, over Wi-Fi. */
+    WIFI("Wi-Fi"),
+    BLUETOOTH("Bluetooth · slow"),
+    /** Over the internet, on Wi-Fi. */
+    INTERNET("Internet"),
+    /** Over the internet, on mobile data. */
+    MOBILE("Mobile data"),
+    CONNECTING("Connecting…");
+
+    companion object {
+        fun of(quality: Int, far: Boolean, mobile: Boolean): GroupWay = when {
+            far -> if (mobile) MOBILE else INTERNET
+            quality == BandwidthInfo.Quality.LOW -> BLUETOOTH
+            quality == BandwidthInfo.Quality.MEDIUM || quality == BandwidthInfo.Quality.HIGH -> WIFI
+            else -> CONNECTING
+        }
+    }
+}
 
 /**
  * One mode's side of the group link (Music party, Watch together, Walkie talkie, Share files, Group photos).
  * On the host, an endpoint id is a guest; on a guest, it is the host. Main thread, except
- * [onReceive] / [onTransfer] / [onFile], which come from Nearby (also the main thread).
+ * [onReceive] / [onTransfer] / [onFile], which come from Nearby or [NetLink] (also the main thread).
  */
 internal interface GroupChannel {
     /** A message on this mode's channel (the channel byte already taken off). */
     fun onReceive(endpointId: String, body: ByteArray, arrivedNs: Long)
     fun onTransfer(endpointId: String, update: PayloadTransferUpdate) {}
-    fun onFile(endpointId: String, payload: Payload) {}
+    fun onFile(endpointId: String, file: GroupInFile) {}
     /** Host: a phone came in (or came back after a drop). */
     fun onMemberIn(endpointId: String, token: String, name: String) {}
     /** Host: a phone went. */
@@ -122,6 +148,10 @@ internal interface GroupChannel {
  * ([GroupService]). The modes — [Party] (music), [WatchParty], [GroupWalkie], [GroupShare], [GroupPhotos] — run on
  * top of it: each has its own channel (the first byte of every message), and the host's
  * [switchTo] moves every phone to another mode at once — nobody joins again.
+ *
+ * Phones that aren't nearby (user, 1 Jan 2027) come in over the internet with a code, or straight over the same
+ * Wi-Fi: [NetLink]. Their endpoint ids start with "net:"; to the modes they're phones like any other, and one group
+ * can have both.
  *
  * Main thread for everything public (Nearby calls back there too).
  */
@@ -185,8 +215,16 @@ object GroupLink {
     /** Someone asked to see the group's mode screen (a card, the notification): screens go there. */
     var openRequest by mutableIntStateOf(0)
         private set
+    /** Guest: this phone reaches the host over the internet (not nearby, not the same Wi-Fi). */
+    var farFromHost by mutableStateOf(false)
+        private set
+    /** Joining with a code, before the group has answered. */
+    var joiningFar by mutableStateOf(false)
+        private set
     /** Host: the notification's Switch was tapped — the app shows the Switch sheet (it sets this back). */
     var switchWanted by mutableStateOf(false)
+    /** Host: just started a group for people anywhere — the app shows its code and QR (it sets this back). */
+    var inviteWanted by mutableStateOf(false)
 
     val active: Boolean get() = phase != GroupPhase.IDLE
     /** In a group (not just asking to join). */
@@ -195,6 +233,21 @@ object GroupLink {
     val peopleNames: List<String> get() = people.map { it.name }
     /** Phones on a slow (Bluetooth-only) link. */
     val slowPeople: List<String> get() = people.filter { it.quality == BandwidthInfo.Quality.LOW }.map { it.name }
+    /** People who are in over the internet. */
+    val farPeople: List<String> get() = people.filter { it.far }.map { it.name }
+    /** Someone in the group is far away: voices keep a little more in hand, as the internet is less even. */
+    val anyFar: Boolean get() = farFromHost || people.any { it.far }
+
+    /** How this phone is connected to the group now; null while the host is alone with no one invited. */
+    val myWay: GroupWay?
+        get() = when {
+            phase == GroupPhase.RECONNECTING -> GroupWay.CONNECTING
+            !isHost -> GroupWay.of(linkQuality, farFromHost, NetLink.mobile)
+            people.any { it.far } || (people.size == 1 && NetLink.state != FarState.OFF) -> GroupWay.of(0, true, NetLink.mobile)
+            people.size == 1 -> null
+            slowPeople.isNotEmpty() -> GroupWay.BLUETOOTH
+            else -> GroupWay.WIFI
+        }
 
     /** The host's clock, as this phone sees it (guests); measured once for every mode. */
     internal val clock = PartyClock()
@@ -205,7 +258,14 @@ object GroupLink {
     // ------------------------------------------------------------------ inside
     private class Member(val endpointId: String, val token: String, val name: String) {
         @Volatile var quality = BandwidthInfo.Quality.UNKNOWN
+        /** Over the internet (false: nearby, or straight over the same Wi-Fi). */
+        @Volatile var far = false
+        /** Their phone is on mobile data. */
+        @Volatile var mobile = false
     }
+
+    /** Hosting: phones nearby can find the group (else it's only for those with its code). */
+    private var nearby = true
 
     private var groupId = ""
     private var title = ""
@@ -238,6 +298,7 @@ object GroupLink {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         myToken = prefs.getString("token", null) ?: UUID.randomUUID().toString().take(12).also { prefs.edit().putString("token", it).apply() }
         QuickShare.init(app)
+        NetLink.init(app, farSide)
         // The modes sign in to their channels.
         Party.init(app)
         WatchParty.init(app)
@@ -322,8 +383,11 @@ object GroupLink {
     }
 
     // ================================================================== hosting
-    /** Start a group in [startMode]; that mode starts on this phone at once. */
-    fun startGroup(name: String, startMode: GroupMode): Boolean {
+    /**
+     * Start a group in [startMode]; that mode starts on this phone at once. [nearbyToo]: phones around can find it
+     * (needs the Nearby permission and Bluetooth). [far]: people can come over the internet with its code.
+     */
+    fun startGroup(name: String, startMode: GroupMode, nearbyToo: Boolean = true, far: Boolean = false, options: JSONObject = JSONObject()): Boolean {
         if (active) return false
         busyElsewhere()?.let {
             notice = it
@@ -338,9 +402,11 @@ object GroupLink {
         hostName = myName
         mode = startMode
         modeGen = 1
-        opts = JSONObject()
+        opts = options
+        nearby = nearbyToo
         refreshPeople()
         advertise()
+        if (far || !nearbyToo) inviteFar()
         heartbeat = io.launch {
             while (isActive) {
                 delay(10_000)
@@ -390,14 +456,21 @@ object GroupLink {
         "G1", groupId, groupName.take(30), hostName.take(24), people.size.toString(), mode.key, title.take(28),
     ).joinToString(SEP.toString())
 
+    /** Host: people far away can join too, with the group's code ([NetLink.code]). On until the group ends. */
+    fun inviteFar() {
+        if (role != GroupRole.HOST || NetLink.state != FarState.OFF) return
+        NetLink.open(myToken, myName, group = { groupName }, full = { members.size >= MAX_PHONES - 1 })
+    }
+
     private fun advertise() {
+        if (!nearby) return
         client.startAdvertising(advertisedName(), SERVICE_ID, hostLifecycle, AdvertisingOptions.Builder().setStrategy(strategy).build())
             .addOnFailureListener { e -> if (!isAlready(e)) notice = friendly(e) }
     }
 
     /** People / mode / what's on changed: phones nearby see it a moment later (debounced). */
     private fun readvertiseSoon() {
-        if (role != GroupRole.HOST) return
+        if (role != GroupRole.HOST || !nearby) return
         readvertise?.let { main.removeCallbacks(it) }
         readvertise = Runnable {
             if (role != GroupRole.HOST) return@Runnable
@@ -408,12 +481,14 @@ object GroupLink {
 
     fun acceptJoin(r: GroupJoinRequest) {
         joinRequests.remove(r)
+        if (NetLink.isFar(r.endpointId)) return NetLink.accept(r.endpointId)
         knownTokens[r.token] = r.name
         client.acceptConnection(r.endpointId, payloads).addOnFailureListener { e -> notice = friendly(e) }
     }
 
     fun declineJoin(r: GroupJoinRequest) {
         joinRequests.remove(r)
+        if (NetLink.isFar(r.endpointId)) return NetLink.reject(r.endpointId)
         pendingJoins.remove(r.endpointId)
         runCatching { client.rejectConnection(r.endpointId) }
     }
@@ -424,7 +499,8 @@ object GroupLink {
         val m = members.values.firstOrNull { it.name == name } ?: return
         knownTokens.remove(m.token)
         send(m.endpointId, groupPayload(msg("removed")))
-        main.postDelayed({ runCatching { client.disconnectFromEndpoint(m.endpointId) } }, 300)
+        if (NetLink.isFar(m.endpointId)) NetLink.reject(m.endpointId, m.token)
+        else main.postDelayed({ runCatching { client.disconnectFromEndpoint(m.endpointId) } }, 300)
         dropMember(m.endpointId)
     }
 
@@ -452,11 +528,7 @@ object GroupLink {
             val r = pendingJoins.remove(endpointId)
             joinRequests.removeAll { it.endpointId == endpointId }
             if (result.status.statusCode != ConnectionsStatusCodes.STATUS_OK || r == null || role != GroupRole.HOST) return
-            // A reconnect replaces the old link of the same phone.
-            members.values.filter { it.token == r.token }.forEach { dropMember(it.endpointId, quietly = true) }
-            members[endpointId] = Member(endpointId, r.token, r.name)
-            refreshPeople()
-            channels[mode]?.onMemberIn(endpointId, r.token, r.name)
+            memberIn(Member(endpointId, r.token, r.name))
         }
 
         override fun onDisconnected(endpointId: String) {
@@ -471,17 +543,28 @@ object GroupLink {
         }
     }
 
+    /** Host: a phone is in (or back in), from nearby or from far away. */
+    private fun memberIn(m: Member) {
+        // A reconnect replaces the old link of the same phone.
+        members.values.filter { it.token == m.token }.forEach { dropMember(it.endpointId, quietly = true) }
+        members[m.endpointId] = m
+        refreshPeople()
+        channels[mode]?.onMemberIn(m.endpointId, m.token, m.name)
+    }
+
     private fun dropMember(endpointId: String, quietly: Boolean = false) {
         members.remove(endpointId) ?: return
-        if (quietly) runCatching { client.disconnectFromEndpoint(endpointId) }
+        if (quietly) {
+            if (NetLink.isFar(endpointId)) NetLink.left(endpointId) else runCatching { client.disconnectFromEndpoint(endpointId) }
+        }
         channels.values.forEach { it.onMemberOut(endpointId) }
         refreshPeople()
     }
 
     private fun refreshPeople() {
         people.clear()
-        people.add(GroupPerson(hostName, myToken, host = true, quality = BandwidthInfo.Quality.HIGH))
-        members.values.forEach { people.add(GroupPerson(it.name, it.token, host = false, quality = it.quality)) }
+        people.add(GroupPerson(hostName, myToken, host = true, quality = BandwidthInfo.Quality.HIGH, mobile = NetLink.mobile))
+        members.values.forEach { people.add(GroupPerson(it.name, it.token, host = false, quality = it.quality, far = it.far, mobile = it.mobile)) }
         broadcastGroup()
         readvertiseSoon()
         GroupService.refresh(app)
@@ -489,7 +572,7 @@ object GroupLink {
 
     private fun groupJson(): JSONObject {
         val ppl = JSONArray()
-        people.forEach { ppl.put(JSONObject().put("n", it.name).put("k", it.token).put("h", it.host).put("q", it.quality)) }
+        people.forEach { ppl.put(JSONObject().put("n", it.name).put("k", it.token).put("h", it.host).put("q", it.quality).put("f", it.far).put("m", it.mobile)) }
         return msg("group")
             .put("seq", ++stateSeq)
             .put("gid", groupId).put("name", groupName).put("host", hostName)
@@ -521,6 +604,32 @@ object GroupLink {
         requestConnection(room.endpointId)
     }
 
+    /**
+     * Join a group over the internet with its [code] (typed, or from its QR or link). False when it can't be a code.
+     * On the same Wi-Fi as the host, it then goes straight between the phones.
+     */
+    fun joinFar(code: String): Boolean {
+        val c = NetLink.codeOf(code) ?: return false
+        if (active) {
+            notice = if (isHost && c == NetLink.code) "That's your own group's code." else "You're already in $groupName. Leave it first."
+            return true
+        }
+        busyElsewhere()?.let {
+            notice = it
+            return true
+        }
+        runCatching { client.stopDiscovery() }
+        clear()
+        role = GroupRole.GUEST
+        phase = GroupPhase.JOINING
+        joiningFar = true
+        groupName = com.agani.syncup.qr.Qr.syncShown(c)
+        hostName = "the host"
+        leaving = false
+        NetLink.join(c, myToken, myName)
+        return true
+    }
+
     private fun requestConnection(endpointId: String) {
         client.requestConnection("$myToken$SEP$myName", endpointId, guestLifecycle)
             .addOnFailureListener { e ->
@@ -538,7 +647,7 @@ object GroupLink {
     }
 
     fun cancelJoin() {
-        hostEndpoint?.let { runCatching { client.disconnectFromEndpoint(it) } }
+        hostEndpoint?.takeIf { !NetLink.isFar(it) }?.let { runCatching { client.disconnectFromEndpoint(it) } }
         backToStart()
     }
 
@@ -554,11 +663,7 @@ object GroupLink {
             when (result.status.statusCode) {
                 ConnectionsStatusCodes.STATUS_OK -> {
                     runCatching { client.stopDiscovery() }
-                    val first = phase == GroupPhase.JOINING
-                    phase = GroupPhase.IN_GROUP
-                    startPinging()
-                    if (first) GroupService.start(app) else if (modeOn) channels[mode]?.onLinkUp()
-                    GroupService.refresh(app)
+                    connectedToHost()
                 }
                 ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED -> {
                     notice = "$hostName didn't let you in."
@@ -582,12 +687,118 @@ object GroupLink {
         override fun onDisconnected(endpointId: String) {
             if (endpointId != hostEndpoint || leaving || role != GroupRole.GUEST) return
             // The host's phone dropped: whatever plays carries on from what's here; look for the group again.
-            hostEndpoint = null
-            phase = GroupPhase.RECONNECTING
-            pinger?.cancel()
-            if (modeOn) channels[mode]?.onLinkDown()
+            hostDropped()
             client.startDiscovery(SERVICE_ID, discovery, DiscoveryOptions.Builder().setStrategy(strategy).build()).addOnFailureListener { }
             GroupService.refresh(app)
+        }
+    }
+
+    /** Guest: in the group, or back in it. */
+    private fun connectedToHost() {
+        val first = phase == GroupPhase.JOINING
+        phase = GroupPhase.IN_GROUP
+        startPinging()
+        if (hostEndpoint?.let { NetLink.isFar(it) } == true) sayMobile()
+        if (first) GroupService.start(app) else if (modeOn) channels[mode]?.onLinkUp()
+        GroupService.refresh(app)
+    }
+
+    /** Guest: the others see whether this phone is on Wi-Fi or mobile data. */
+    private fun sayMobile() {
+        sendToHost(groupPayload(msg("net").put("m", NetLink.mobile)))
+    }
+
+    private fun hostDropped() {
+        hostEndpoint = null
+        phase = GroupPhase.RECONNECTING
+        pinger?.cancel()
+        if (modeOn) channels[mode]?.onLinkDown()
+    }
+
+    // ================================================================== phones far away
+    /** What [NetLink] tells: the same things Nearby does, for phones over the internet or the same Wi-Fi. */
+    private val farSide = object : NetLink.Listener {
+        override fun onAsked(ep: String, token: String, name: String, digits: String) {
+            if (role == GroupRole.HOST) joinRequests.add(GroupJoinRequest(ep, token, name, digits))
+        }
+
+        override fun onMember(ep: String, token: String, name: String) {
+            if (role != GroupRole.HOST) return
+            joinRequests.removeAll { it.endpointId == ep }
+            memberIn(Member(ep, token, name).apply {
+                quality = BandwidthInfo.Quality.MEDIUM
+                far = true
+            })
+        }
+
+        override fun onHost(ep: String, host: String, group: String, digits: String) {
+            if (role != GroupRole.GUEST || phase != GroupPhase.JOINING) return
+            hostName = host
+            groupName = group
+            joinCode = digits
+        }
+
+        override fun onIn(ep: String) {
+            if (role != GroupRole.GUEST) return
+            hostEndpoint = ep
+            farFromHost = true
+            linkQuality = BandwidthInfo.Quality.MEDIUM
+            joiningFar = false
+            connectedToHost()
+        }
+
+        override fun onOver(why: NetLink.Over) {
+            if (role != GroupRole.GUEST) return
+            val joining = phase == GroupPhase.JOINING
+            val text = when (why) {
+                NetLink.Over.NO_GROUP -> "No group has that code now. Ask the host for it again — a code works while their group is on."
+                NetLink.Over.FULL -> "$groupName is full ($MAX_PHONES phones)."
+                NetLink.Over.CLOSED -> "$hostName isn't letting new people in right now."
+                NetLink.Over.DECLINED -> "$hostName didn't let you in."
+                NetLink.Over.OFFLINE -> "Couldn't reach the group. Check the internet and try again."
+                NetLink.Over.REMOVED -> "$hostName took you out of the group."
+                NetLink.Over.ENDED -> "$hostName ended the group."
+            }
+            if (joining) notice = text.replaceFirstChar { it.uppercase() } else ended = text
+            backToStart()
+        }
+
+        override fun onGone(ep: String) {
+            if (role == GroupRole.HOST) {
+                joinRequests.removeAll { it.endpointId == ep }
+                dropMember(ep)
+            } else if (role == GroupRole.GUEST && ep == hostEndpoint && !leaving) {
+                hostDropped()
+                GroupService.refresh(app)
+            }
+        }
+
+        override fun onWay(ep: String, direct: Boolean) {
+            val q = if (direct) BandwidthInfo.Quality.HIGH else BandwidthInfo.Quality.MEDIUM
+            if (ep == hostEndpoint) {
+                farFromHost = !direct
+                linkQuality = q
+            }
+            val m = members[ep] ?: return
+            m.quality = q
+            m.far = !direct
+            refreshPeople()
+        }
+
+        override fun onBytes(ep: String, bytes: ByteArray, arrivedNs: Long) = bytesIn(ep, bytes, arrivedNs)
+
+        override fun onFile(ep: String, file: GroupInFile) {
+            channels[GroupMode.SHARE]?.onFile(ep, file)
+        }
+
+        override fun onTransfer(ep: String, update: PayloadTransferUpdate) {
+            channels.values.forEach { it.onTransfer(ep, update) }
+        }
+
+        override fun onMobile() {
+            if (!inGroup) return
+            notice = if (NetLink.mobile) "Switched to mobile data. The group carries on." else "Back on Wi-Fi."
+            if (role == GroupRole.HOST) refreshPeople() else sayMobile()
         }
     }
 
@@ -602,7 +813,7 @@ object GroupLink {
         o.optJSONArray("people")?.let { a ->
             for (i in 0 until a.length()) {
                 val p = a.getJSONObject(i)
-                people.add(GroupPerson(p.optString("n"), p.optString("k"), p.optBoolean("h"), p.optInt("q")))
+                people.add(GroupPerson(p.optString("n"), p.optString("k"), p.optBoolean("h"), p.optInt("q"), p.optBoolean("f"), p.optBoolean("m")))
             }
         }
         opts = o.optJSONObject("opts") ?: JSONObject()
@@ -647,7 +858,8 @@ object GroupLink {
                 delay(
                     when {
                         n < 8 -> 120
-                        clock.count < 12 || clock.rttNs > 40_000_000L -> 400
+                        // Over the internet a round trip never gets under 40 ms: enough good ones, then every 2 s.
+                        clock.count < 12 || (clock.rttNs > 40_000_000L && !(farFromHost && n > 40)) -> 400
                         else -> 2_000
                     },
                 )
@@ -669,18 +881,8 @@ object GroupLink {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
             val arrived = System.nanoTime()
             when (payload.type) {
-                Payload.Type.BYTES -> {
-                    val bytes = payload.asBytes() ?: return
-                    if (bytes.isEmpty()) return
-                    val body = bytes.copyOfRange(1, bytes.size)
-                    when (bytes[0]) {
-                        CH_GROUP -> onGroupMessage(endpointId, body, arrived)
-                        // Decide's side channel: before the modes, so it works while any of them runs.
-                        CH_DECIDE -> Together.onReceive(endpointId, body)
-                        else -> modeOf(bytes[0])?.let { channels[it] }?.onReceive(endpointId, body, arrived)
-                    }
-                }
-                Payload.Type.FILE -> channels[GroupMode.SHARE]?.onFile(endpointId, payload)
+                Payload.Type.BYTES -> bytesIn(endpointId, payload.asBytes() ?: return, arrived)
+                Payload.Type.FILE -> channels[GroupMode.SHARE]?.onFile(endpointId, GroupInFile(payload.id, payload.asFile()?.size ?: -1, payload))
                 Payload.Type.STREAM -> readStream(endpointId, payload)
                 else -> Unit
             }
@@ -688,6 +890,17 @@ object GroupLink {
 
         override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
             channels.values.forEach { it.onTransfer(endpointId, update) }
+        }
+    }
+
+    private fun bytesIn(endpointId: String, bytes: ByteArray, arrived: Long) {
+        if (bytes.isEmpty()) return
+        val body = bytes.copyOfRange(1, bytes.size)
+        when (bytes[0]) {
+            CH_GROUP -> onGroupMessage(endpointId, body, arrived)
+            // Decide's side channel: before the modes, so it works while any of them runs.
+            CH_DECIDE -> Together.onReceive(endpointId, body)
+            else -> modeOf(bytes[0])?.let { channels[it] }?.onReceive(endpointId, body, arrived)
         }
     }
 
@@ -700,6 +913,10 @@ object GroupLink {
                     endpointId,
                     groupPayload(msg("pong").put("id", o.optInt("id")).put("a", o.optLong("a")).put("b", arrived).put("c", System.nanoTime())),
                 )
+                "net" -> members[endpointId]?.let {
+                    it.mobile = o.optBoolean("m")
+                    refreshPeople()
+                }
                 "bye" -> dropMember(endpointId, quietly = true)
             }
         } else if (role == GroupRole.GUEST) {
@@ -730,8 +947,6 @@ object GroupLink {
         if (role != GroupRole.GUEST) return
         leaving = true
         sendToHost(groupPayload(msg("bye")))
-        val h = hostEndpoint
-        main.postDelayed({ h?.let { runCatching { client.disconnectFromEndpoint(it) } } }, 300)
         backToStart()
     }
 
@@ -740,7 +955,8 @@ object GroupLink {
         if (role != GroupRole.HOST) return
         val ids = members.keys.toList()
         if (ids.isNotEmpty()) send(ids, groupPayload(msg("end")))
-        main.postDelayed({ ids.forEach { runCatching { client.disconnectFromEndpoint(it) } } }, 400)
+        val near = ids.filter { !NetLink.isFar(it) }
+        main.postDelayed({ near.forEach { runCatching { client.disconnectFromEndpoint(it) } } }, 400)
         backToStart()
     }
 
@@ -752,7 +968,8 @@ object GroupLink {
         val wasHost = role == GroupRole.HOST
         runCatching { client.stopAdvertising() }
         runCatching { client.stopDiscovery() }
-        if (!wasHost) hostEndpoint?.let { h -> main.postDelayed({ runCatching { client.disconnectFromEndpoint(h) } }, 400) }
+        if (!wasHost) hostEndpoint?.takeIf { !NetLink.isFar(it) }?.let { h -> main.postDelayed({ runCatching { client.disconnectFromEndpoint(h) } }, 400) }
+        NetLink.close(end = wasHost)
         channels.values.forEach { runCatching { it.reset() } }
         clear()
         role = GroupRole.NONE
@@ -777,10 +994,14 @@ object GroupLink {
         groupId = ""
         title = ""
         joinCode = ""
+        joiningFar = false
+        farFromHost = false
+        nearby = true
         hostEndpoint = null
         linkQuality = BandwidthInfo.Quality.UNKNOWN
         switched = null
         switchWanted = false
+        inviteWanted = false
         stateSeq = 0
         lastSeq = -1
         modeOn = false
@@ -789,19 +1010,22 @@ object GroupLink {
     }
 
     // ================================================================== for the modes
-    /** A message on [mode]'s channel, ready to send. BYTES payloads are 32 KB at most (one byte goes to the channel). */
-    internal fun payload(mode: GroupMode, body: ByteArray): Payload = framed(channelByte(mode), body)
+    /**
+     * A message on [mode]'s channel, ready to send: 32 KB at most (one byte goes to the channel). [bulk]: a piece of
+     * something big — far away it waits behind the small messages, and its arrival comes back ([GroupChannel.onTransfer]).
+     */
+    internal fun payload(mode: GroupMode, body: ByteArray, bulk: Boolean = false): GroupPayload = framed(channelByte(mode), body, bulk)
 
     /**
      * A big piece (a video's 1 MB) on [mode]'s channel as a Nearby stream: far quicker than 32 KB messages. It
      * arrives at [GroupChannel.onReceive] like a message, once all of it is here.
      */
-    internal fun streamPayload(mode: GroupMode, body: ByteArray): Payload {
+    internal fun streamPayload(mode: GroupMode, body: ByteArray): GroupPayload {
         val framed = ByteArray(body.size + 1).also {
             it[0] = channelByte(mode)
             System.arraycopy(body, 0, it, 1, body.size)
         }
-        return Payload.fromStream(java.io.ByteArrayInputStream(framed))
+        return GroupPayload.stream(framed)
     }
 
     /** A stream comes in as it's sent: read it off the main thread, then hand it to its mode on the main thread. */
@@ -815,40 +1039,53 @@ object GroupLink {
         }
     }
 
-    private fun groupPayload(o: JSONObject): Payload = framed(CH_GROUP, o.toString().toByteArray(Charsets.UTF_8))
+    private fun groupPayload(o: JSONObject): GroupPayload = framed(CH_GROUP, o.toString().toByteArray(Charsets.UTF_8))
 
     /** A message on Decide's side channel ([CH_DECIDE]), ready to send. */
-    internal fun decidePayload(body: ByteArray): Payload = framed(CH_DECIDE, body)
+    internal fun decidePayload(body: ByteArray): GroupPayload = framed(CH_DECIDE, body)
 
-    private fun framed(ch: Byte, body: ByteArray): Payload =
-        Payload.fromBytes(ByteArray(body.size + 1).also {
+    private fun framed(ch: Byte, body: ByteArray, bulk: Boolean = false): GroupPayload =
+        GroupPayload.message(ByteArray(body.size + 1).also {
             it[0] = ch
             System.arraycopy(body, 0, it, 1, body.size)
-        })
+        }, bulk)
 
-    internal fun send(endpoints: Collection<String>, payload: Payload): Boolean {
+    internal fun send(endpoints: Collection<String>, payload: GroupPayload): Boolean {
         if (endpoints.isEmpty()) return true
-        return runCatching { client.sendPayload(endpoints.toList(), payload) }
+        val (far, near) = endpoints.partition { NetLink.isFar(it) }
+        val sentFar = far.isEmpty() || NetLink.send(far, payload)
+        val sentNear = near.isEmpty() || runCatching { client.sendPayload(near, payload.nearby) }
             .onFailure { Log.w(TAG, "send failed", it) }.isSuccess
+        return sentFar && sentNear
     }
 
-    internal fun send(endpoint: String, payload: Payload): Boolean =
-        runCatching { client.sendPayload(endpoint, payload) }.onFailure { Log.w(TAG, "send failed", it) }.isSuccess
+    internal fun send(endpoint: String, payload: GroupPayload): Boolean = send(listOf(endpoint), payload)
 
-    internal fun sendToHost(payload: Payload): Boolean {
+    internal fun sendToHost(payload: GroupPayload): Boolean {
         val h = hostEndpoint ?: return false
         return send(h, payload)
     }
 
-    internal fun cancel(payloadId: Long) {
-        runCatching { client.cancelPayload(payloadId) }
+    /** Stop sending [payloadId] to [endpointId]. */
+    internal fun cancel(endpointId: String, payloadId: Long) {
+        if (NetLink.isFar(endpointId)) NetLink.cancel(endpointId, payloadId) else runCatching { client.cancelPayload(payloadId) }
     }
+
+    /**
+     * Host: may one piece go to these two phones in one go? Only phones over the relay: it passes one copy on to
+     * everyone it's for, so this phone uploads each song or video once, not once per person.
+     */
+    internal fun oneCopy(a: String, b: String): Boolean =
+        NetLink.isFar(a) && NetLink.isFar(b) && !NetLink.isDirect(a) && !NetLink.isDirect(b)
 
     /** Host: the guests' endpoint ids. */
     internal fun guestEndpoints(): List<String> = members.keys.toList()
 
     /** Host: each guest as (endpoint id, token, name). */
     internal fun guestList(): List<Triple<String, String, String>> = members.values.map { Triple(it.endpointId, it.token, it.name) }
+
+    /** Host: that guest's token — the same when they come back after a drop (their endpoint id isn't). */
+    internal fun tokenOf(endpointId: String): String? = members[endpointId]?.token
 
     internal fun nameOf(endpointId: String): String? = if (endpointId == hostEndpoint) hostName else members[endpointId]?.name
 

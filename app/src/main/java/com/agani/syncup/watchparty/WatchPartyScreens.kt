@@ -154,7 +154,7 @@ fun WatchPartyTab(startWith: WatchSource?, onStartWithUsed: () -> Unit) {
             when {
                 GroupLink.inGroup && GroupLink.isHost -> WatchParty.startHosting(GroupLink.groupName, startWith) { WatchPartyActivity.open(context) }
                 GroupLink.inGroup -> Toast.makeText(context, "You're in ${GroupLink.groupName} — ${GroupLink.hostName} chooses what to watch.", Toast.LENGTH_LONG).show()
-                else -> ready {
+                else -> {
                     starting = startWith
                     startOpen = true
                 }
@@ -192,7 +192,7 @@ fun WatchPartyTab(startWith: WatchSource?, onStartWithUsed: () -> Unit) {
         else -> HomeView(
             canBrowse = canBrowse,
             permissionNote = permissionNote,
-            onStart = { ready { starting = null; startOpen = true } },
+            onStart = { starting = null; startOpen = true },
             onLook = { ready { browsing = true; GroupLink.startBrowsing() } },
             onJoin = { room -> ready { GroupLink.join(room) } },
         )
@@ -208,9 +208,14 @@ fun WatchPartyTab(startWith: WatchSource?, onStartWithUsed: () -> Unit) {
         StartSheet(
             preset = starting,
             onDismiss = { startOpen = false },
-            onStart = { name, source ->
+            onStart = { name, source, far ->
                 startOpen = false
-                WatchParty.startHosting(name, source) { WatchPartyActivity.open(context) }
+                // For people anywhere: the player opens with the group's code and QR on top.
+                val start = {
+                    WatchParty.startHosting(name, source, far) { WatchPartyActivity.open(context) }
+                    if (far) GroupLink.inviteWanted = true
+                }
+                if (far) start() else ready(start)
             },
         )
     }
@@ -241,7 +246,7 @@ private fun HomeView(canBrowse: Boolean, permissionNote: Boolean, onStart: () ->
         item(key = "actions") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 ActionCard(Icons.Rounded.Theaters, "Start a Watch Party", "Play a video on everyone's phone", ToolTint.ROSE, Modifier.weight(1f), onStart)
-                ActionCard(Icons.AutoMirrored.Rounded.Login, "Join a Watch Party", "Watch with friends nearby", ToolTint.BLUE, Modifier.weight(1f), onLook)
+                ActionCard(Icons.AutoMirrored.Rounded.Login, "Join a Watch Party", "Watch along with a friend", ToolTint.BLUE, Modifier.weight(1f), onLook)
             }
         }
         if (permissionNote) {
@@ -273,10 +278,11 @@ private fun HomeView(canBrowse: Boolean, permissionNote: Boolean, onStart: () ->
             }
         }
         if (GroupLink.rooms.isNotEmpty()) item(key = "rooms") { GroupRoomsCard(GroupLink.rooms) { onJoin(it) } }
+        item(key = "code") { com.agani.syncup.group.JoinByCodeCard(Modifier.padding(top = 12.dp)) }
         item(key = "note") {
             NoteBox(
                 Icons.Rounded.WifiTethering,
-                "Videos from the host's phone stream over a fast direct Wi-Fi link — no internet needed, keep the phones in one room. " +
+                "Nearby, videos from the host's phone stream over a fast direct Wi-Fi link: no internet needed, keep the phones in one room. People anywhere join with a code, over the internet. " +
                     "Video links play from the internet on every phone. Everyone sets their own sound.",
                 Modifier.padding(top = 14.dp),
             )
@@ -324,13 +330,16 @@ private fun InPartyView(onOpen: () -> Unit, onEnd: () -> Unit) {
 // ============================================================================ start + picking a video
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StartSheet(preset: WatchSource?, onDismiss: () -> Unit, onStart: (String, WatchSource) -> Unit) {
+private fun StartSheet(preset: WatchSource?, onDismiss: () -> Unit, onStart: (String, WatchSource, Boolean) -> Unit) {
+    val context = LocalContext.current
+    var far by remember { mutableStateOf(com.agani.syncup.group.WhereStore.far(context)) }
     var name by remember { mutableStateOf("${QuickShare.myName.ifBlank { "My" }}'s Watch Party") }
     var picked by remember { mutableStateOf(preset) }
     ModalBottomSheet(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLowest, onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
             Text("Start a Watch Party", fontSize = 20.sp, fontWeight = FontWeight.Medium)
             OutlinedTextField(value = name, onValueChange = { name = it.take(30) }, singleLine = true, label = { Text("Party name") }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
+            com.agani.syncup.group.WherePick(far, { far = it }, Modifier.padding(top = 16.dp))
             Text("Pick the video", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 2.dp))
             VideoChooser(selected = picked, onPick = { picked = it })
             if (picked?.startMs?.let { it > 0 } == true) {
@@ -338,7 +347,7 @@ private fun StartSheet(preset: WatchSource?, onDismiss: () -> Unit, onStart: (St
             }
             Text("Add more videos to “Up next” once the party starts.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             Button(
-                onClick = { picked?.let { onStart(name, it) } }, enabled = picked != null,
+                onClick = { picked?.let { onStart(name, it, far) } }, enabled = picked != null,
                 colors = tintButton(ToolTint.ROSE),
                 modifier = Modifier.padding(top = 16.dp).fillMaxWidth().height(48.dp),
             ) { Text("Start Watch Party", fontSize = 15.sp) }

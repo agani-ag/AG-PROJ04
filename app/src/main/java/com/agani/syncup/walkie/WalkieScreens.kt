@@ -485,6 +485,7 @@ private fun HomeView(
                 }
             }
             if (GroupLink.rooms.isNotEmpty()) item(key = "groups") { GroupRoomsCard(GroupLink.rooms) { onJoinGroup(it) } }
+            item(key = "groupsCode") { com.agani.syncup.group.StartOrJoinCard(com.agani.syncup.group.GroupMode.WALKIE, Modifier.padding(top = 12.dp)) }
             return@LazyColumn
         }
         item(key = "channelsHead") { SectionHead("Channels nearby", count = Walkie.channels.size.takeIf { it > 0 }?.toString()) }

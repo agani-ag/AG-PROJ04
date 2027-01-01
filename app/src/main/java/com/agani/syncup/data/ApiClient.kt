@@ -35,8 +35,15 @@ object ApiClient {
     val siteRoot: String
         get() = baseUrl.removeSuffix("/").removeSuffix("/app/v1") + "/"
 
+    private val pool = okhttp3.ConnectionPool()
+
+    /** Another network now (Wi-Fi went, mobile data came): connections kept from the old one are dead, and the next request
+     *  would wait on one for half a minute. Not on the main thread. */
+    fun networkChanged() { runCatching { pool.evictAll() } }
+
     private fun build(): ApiService {
         val builder = OkHttpClient.Builder()
+            .connectionPool(pool)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
         // A 401 on an *authenticated* request means our token is invalid/expired → force re-login.

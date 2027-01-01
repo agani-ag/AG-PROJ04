@@ -647,11 +647,15 @@ object QuickShare {
     }
 
     /** Copy Nearby's temporary file into the shared Downloads folder. Background thread. Returns (final name, address). Also used by a group's Share files. */
-    internal fun publish(payload: Payload, name: String, mime: String): Pair<String, String> {
-        val pf = payload.asFile() ?: error("not a file")
+    internal fun publish(payload: Payload, name: String, mime: String): Pair<String, String> = publish(com.agani.syncup.group.GroupInFile(payload.id, -1, payload), name, mime)
+
+    /** The same for a group's file, which may have come from far away (then it waits in SyncUp's own cache). */
+    internal fun publish(from: com.agani.syncup.group.GroupInFile, name: String, mime: String): Pair<String, String> {
+        val pf = from.payload?.asFile()
+        if (pf == null && from.file == null) error("not a file")
         val kind = FileKind.of(name, mime)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val src = pf.asUri() ?: error("no file")
+            val src = pf?.asUri()
             val resolver = app.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -661,7 +665,7 @@ object QuickShare {
             }
             val dest = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("can't create the file")
             try {
-                resolver.openInputStream(src)!!.use { input ->
+                (if (src != null) resolver.openInputStream(src)!! else from.file!!.inputStream()).use { input ->
                     resolver.openOutputStream(dest)!!.use { out -> input.copyTo(out, 256 * 1024) }
                 }
                 resolver.update(dest, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
@@ -669,7 +673,7 @@ object QuickShare {
                 resolver.delete(dest, null, null)
                 throw e
             }
-            runCatching { resolver.delete(src, null, null) } // Nearby's temporary copy
+            runCatching { if (src != null) resolver.delete(src, null, null) else from.file?.delete() } // the temporary copy
             var real = name
             resolver.query(dest, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() }?.let { real = it }
@@ -677,7 +681,7 @@ object QuickShare {
             return real to dest.toString()
         } else {
             @Suppress("DEPRECATION")
-            val src = pf.asJavaFile() ?: error("no file")
+            val src = from.file ?: pf?.asJavaFile() ?: error("no file")
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SyncUp/${kind.folder}").apply { mkdirs() }
             val dest = unusedFile(dir, name)
@@ -816,7 +820,7 @@ object QuickShare {
         }
     }
 
-    private fun unusedFile(dir: File, name: String): File {
+    internal fun unusedFile(dir: File, name: String): File {
         var f = File(dir, name)
         var n = 1
         val stem = name.substringBeforeLast('.')

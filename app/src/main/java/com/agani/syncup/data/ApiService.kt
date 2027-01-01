@@ -316,6 +316,14 @@ interface ApiService {
     @POST("pesu/{what}")
     suspend fun pesuBlock(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @Path("what") what: String, @Body body: com.google.gson.JsonObject): com.google.gson.JsonObject
 
+    /** Talk calls (calls/Calls.kt): pesu/chats/<id>/call, pesu/calls/now, pesu/calls/<token>[/answer|decline|…]. */
+    @GET
+    suspend fun callGet(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @retrofit2.http.Url url: String): com.agani.syncup.calls.CallAnswerDto
+
+    @POST
+    suspend fun callPost(@Header("Authorization") auth: String?, @Header("X-Pesu-Key") key: String?, @retrofit2.http.Url url: String,
+                         @Body body: com.google.gson.JsonObject): com.agani.syncup.calls.CallAnswerDto
+
     // ---- Share across the internet (devices/Drops.kt): a file by code. Bearer and/or this install's id + secret.
     @POST("drops/sign")
     suspend fun dropSign(

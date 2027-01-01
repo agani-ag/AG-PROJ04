@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -80,19 +81,30 @@ internal sealed interface ForestTap {
  * A tap on nothing calls nothing. With [animate] off (or Android's Remove animations) it draws a still picture.
  */
 @Composable
-internal fun ForestScene(now: ForestNow, modifier: Modifier = Modifier, animate: Boolean = animationsOn(), onTap: (ForestTap, Offset) -> Unit = { _, _ -> }) {
+internal fun ForestScene(
+    now: ForestNow,
+    modifier: Modifier = Modifier,
+    animate: Boolean = animationsOn(),
+    /** How far down the page's top bar reaches (px): the sun, moon, clouds and birds stay below it. */
+    clearTop: Int = 0,
+    onTap: (ForestTap, Offset) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current.applicationContext
     val clock = rememberClock(animate)
     val model = remember(now) { SceneModel(now) }
     var px by remember { mutableStateOf(IntSize.Zero) }
-    val scale = px.width / W
+    val scale = SceneFit(px.width.toFloat(), px.height.toFloat()).s
     val art = produceState(SceneArt.EMPTY, model, scale) { if (scale > 0f) loadSceneArt(context, model, scale) }
     // ~25 MB of pictures: let them go when the forest closes.
     DisposableEffect(Unit) { onDispose { SpriteImages.clear(); SpriteCrops.clear() } }
     val modelNow by rememberUpdatedState(model)
     val animateNow by rememberUpdatedState(animate)
     val tapNow by rememberUpdatedState(onTap)
+    val clearNow by rememberUpdatedState(clearTop)
     val description = remember(now) { sceneDescription(now) }
+    val land = rememberGraphicsLayer()
+    val front = rememberGraphicsLayer()
+    val still = remember(land, front) { SceneStill(land, front) }
     Canvas(
         modifier
             .onSizeChanged { px = it }
@@ -103,12 +115,14 @@ internal fun ForestScene(now: ForestNow, modifier: Modifier = Modifier, animate:
             .pointerInput(Unit) {
                 detectTapGestures { o ->
                     val t = if (animateNow) clock.value else 0f
-                    val tol = (6.dp.toPx() * W / size.width).coerceIn(2f, 9f)
-                    modelNow.hit(o, size.width.toFloat(), size.height.toFloat(), art.value, t, tol)?.let { tapNow(it, o) }
+                    val fit = SceneFit(size.width.toFloat(), size.height.toFloat())
+                    if (fit.s <= 0f) return@detectTapGestures
+                    val tol = (6.dp.toPx() / fit.s).coerceIn(2f, 9f)
+                    modelNow.hit(o, fit, clearNow, art.value, t, tol)?.let { tapNow(it, o) }
                 }
             },
     ) {
-        drawScene(model, art.value, if (animate) clock.value else 0f, animate)
+        drawScene(model, art.value, if (animate) clock.value else 0f, animate, still, clearTop)
     }
 }
 
@@ -187,6 +201,15 @@ private class SceneItem(val thing: ForestThing) {
 
     /** The tree it sits in (it sways with it). */
     var host: SceneItem? = null
+
+    /** The pond it swims in. */
+    var pond: ForestThing? = null
+
+    /** The stream comes in from the screen's edge, so it is widened with the land; everything else keeps its shape. */
+    val edgeToEdge = thing.sprite == "o-stream"
+
+    /** On a screen [widen] times wider than the design: how far it moves out, with what it sits or swims in. */
+    fun spread(widen: Float): Float = ((host?.thing?.x ?: pond?.x ?: x) - W / 2) * (widen - 1f)
 
     // Where it is now: the wanderers move (see [SceneModel.move]); everything else stays where it was put.
     var x = thing.x
@@ -352,6 +375,7 @@ private class SceneModel(now: ForestNow) {
                 it.swimmer -> area.from(floodLine + 18f)
                 else -> area
             }
+            if (th.sprite == "a-duck") it.pond = pond
             it.roamer = Roamer(th.x, th.baseY, kind, a, th.flip, seed)
             it.gait = kind.gait
         }
@@ -388,16 +412,16 @@ private class SceneModel(now: ForestNow) {
     }
 
     // ------------------------------------------------------------------ taps
-    fun hit(o: Offset, wPx: Float, hPx: Float, art: SceneArt, t: Float, tol: Float): ForestTap? {
-        val s = wPx / W
-        if (s <= 0f) return null
-        val x = o.x / s
-        val y = (o.y - (hPx - H * s)) / s
+    fun hit(o: Offset, fit: SceneFit, clearTop: Int, art: SceneArt, t: Float, tol: Float): ForestTap? {
+        val tapX = (o.x - fit.offX) / fit.s
+        val y = (o.y - fit.offY) / fit.s
+        look.clearBelow(clearTop, fit)
         val ex = look.extras
         // Front to back: the dragon and the dragonfly fly over everything.
+        val x = tapX
         if (ForestExtra.DRAGON_FLYING in ex || ForestExtra.DRAGON_RESTING in ex) {
             val th = if (ForestExtra.DRAGON_FLYING in ex) {
-                val p = if (t > 0f) look.dragonFlying(t) else Offset(150f, 170f)
+                val p = look.dragonFlying(t, t > 0f)
                 ForestThing("a-dragon", p.x, p.y, 92f, false, H, ForestThing.Kind.GROUND)
             } else ForestThing("a-dragon", 300f, 236f, 70f, true, 236f, ForestThing.Kind.GROUND)
             if (spriteTapped(art.sprites[Sprite.A_DRAGON], Sprite.A_DRAGON, th, x, y, tol)) return ForestTap.ThingTap(th)
@@ -412,6 +436,7 @@ private class SceneModel(now: ForestNow) {
             val it = items[order[j]]
             val th = it.now().let { th -> if (it.swimmer && it.wade > 0f) th.copy(baseY = th.baseY - it.wade) else th }
             val tree = it.tree
+            val x = if (it.edgeToEdge) W / 2 + (tapX - W / 2) / fit.widen else tapX - it.spread(fit.widen)
             if (it.treeKey != null && tree != null) {
                 if (treeTapped(it, art.trees[it.treeKey], x, y, tol)) return ForestTap.TreeTap(tree)
             } else {
@@ -473,18 +498,21 @@ private fun paintedNear(img: ImageBitmap, u: Float, v: Float, ru: Float, rv: Flo
 }
 
 // ------------------------------------------------------------------ drawing
-private fun DrawScope.drawScene(st: SceneModel, art: SceneArt, t: Float, animate: Boolean) {
-    val s = size.width / W
+private fun DrawScope.drawScene(st: SceneModel, art: SceneArt, t: Float, animate: Boolean, still: SceneStill, clearTop: Int) {
+    val fit = SceneFit(size.width, size.height)
+    val s = fit.s
     if (s <= 0f) return
-    val offY = size.height - H * s
+    val offY = fit.offY
+    still.frame(size.width.roundToInt(), size.height.roundToInt(), fit)
+    st.look.clearBelow(clearTop, fit)
     val top = -offY / s // the design y at the top edge
     clipRect {
         withTransform({
-            translate(0f, offY)
+            translate(fit.offX, offY)
             scale(s, s, Offset.Zero)
         }) {
             val look = st.look
-            with(look) { drawBack(t, top, animate, art.sprites) }
+            with(look) { drawBack(t, top, animate, art.sprites, still) }
             if (animate) st.move(t)
             val items = st.items
             val order = st.order
@@ -503,12 +531,14 @@ private fun DrawScope.drawScene(st: SceneModel, art: SceneArt, t: Float, animate
                     flooded = true
                 }
                 val h = it.host
-                if (h != null && animate) rotate(h.sway(t, look.wind), Offset(h.thing.x, h.thing.baseY)) { drawSceneItem(it, art, t, animate, look.wind) }
-                else drawSceneItem(it, art, t, animate, look.wind)
+                withTransform({
+                    if (it.edgeToEdge) scale(fit.widen, 1f, Offset(W / 2, 0f)) else if (fit.widen > 1f) translate(it.spread(fit.widen), 0f)
+                    if (h != null && animate) rotate(h.sway(t, look.wind), Offset(h.thing.x, h.thing.baseY))
+                }) { drawSceneItem(it, art, t, animate, look.wind) }
             }
             if (!hazed) with(look) { drawFarHaze() }
             if (!flooded) with(look) { drawFlood(t, animate, art.sprites) }
-            with(look) { drawFront(t, top, animate, art.sprites) }
+            with(look) { drawFront(t, top, animate, art.sprites, still) }
         }
     }
 }

@@ -180,14 +180,9 @@ fun ActionScreen(
 
                 action.type == "code" -> {
                     val len = action.params.length ?: 6
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { v -> if (v.length <= len && v.all { it.isDigit() }) codeInput = v },
-                        label = { Text("Enter the $len-digit code") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 320.dp),
-                    )
+                    Text("Enter the $len-digit code", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    CodeInput(codeInput, { codeInput = it }, len, Modifier.widthIn(max = 320.dp), digits = true, onDone = { if (!submitting) submit(codeInput) })
                     Spacer(Modifier.height(20.dp))
                     Button(
                         onClick = { submit(codeInput) },

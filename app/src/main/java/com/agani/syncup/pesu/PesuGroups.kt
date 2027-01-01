@@ -44,10 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -57,10 +54,8 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -69,7 +64,6 @@ import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.AlertDialog
@@ -619,6 +613,7 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
     var cloudFor by remember { mutableStateOf<com.agani.syncup.pesu.TalkTarget?>(null) }
     
     var locating by remember { mutableStateOf(false) }
+    var batterySheet by remember { mutableStateOf(false) }  // both batteries, to send one
     var membersOpen by remember { mutableStateOf(false) }
     var reportingChat by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf<PesuMessageDto?>(null) }
@@ -815,6 +810,7 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                             val pd = r.pending
                             val md = m?.media?.takeIf { it.url.isNotBlank() }
                             val place = if (md == null) TalkLocation.parse(m?.text ?: pd?.text) else null  // 📍 a location message
+                            val batt = if (md == null) BatteryMessage.parse(m?.text ?: pd?.text) else null  // 🔋 a battery sent
                             val ci = rows.size - 1 - i
                             val head = plan.getOrElse(ci) { -1 }
                             if (head >= 0 && head != ci) {
@@ -857,7 +853,7 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                                             tint = mediaTint(firstM.media),
                                         )
                                     } else ChatBubble(
-                                        text = place?.caption ?: (m?.text ?: pd?.text.orEmpty()),
+                                        text = place?.caption ?: batt?.caption ?: (m?.text ?: pd?.text.orEmpty()),
                                         mine = r.mine,
                                         time = chatTime(r.atMs),
                                         firstOfRun = first,
@@ -887,15 +883,17 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                                         marked = if (searching) query else null,
                                         onLink = { com.agani.syncup.ui.openInSyncUp(context, it) },
                                         below = { fg ->
-                                            if (m != null && md == null && place == null) com.agani.syncup.ui.LinkCard(m.text, fg, onOpen = { com.agani.syncup.ui.openInSyncUp(context, it) },
+                                            if (m != null && md == null && place == null && batt == null) com.agani.syncup.ui.LinkCard(m.text, fg, onOpen = { com.agani.syncup.ui.openInSyncUp(context, it) },
                                                 onPicture = { viewing = it; viewingMsg = m }, onVideo = { url -> playVideo(context, url) })
                                         },
                                         media = { fg ->
                                             if (place != null) LocationCard(place.lat, place.lng, fg, r.mine, onLongPress = if (m != null) { { acting = m } } else null)
+                                            else if (batt != null) BatteryCard(batt, BatteryMessage.title(batt, r.mine, m?.from?.name), onLongPress = if (m != null) { { acting = m } } else null)
                                             else if (md != null) TalkMedia(md, fg, onPicture = { viewing = it; viewingMsg = m }, onVideo = { url -> playVideo(context, url) },
                                             onLongPress = if (m != null) { { acting = m } } else null)
                                         },
                                         tint = mediaTint(md),
+                                        wordsMax = if (batt != null) BATTERY_CARD_WIDTH + 8.dp else androidx.compose.ui.unit.Dp.Unspecified,
                                     )
                                 }
                                 if (m != null && m.id == lastMine) {
@@ -974,33 +972,17 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
                 leading = {
                     Box {
                         ComposerButton(Icons.Rounded.AttachFile, "Send a photo, video or file", enabled = thread.loaded && thread.uploading == null) { attach = true }
-                        DropdownMenu(expanded = attach, onDismissRequest = { attach = false }) {
-                            DropdownMenuItem(text = { Text("Photo") }, leadingIcon = { Icon(Icons.Rounded.Image, null) }, onClick = {
-                                attach = false; pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            })
-                            DropdownMenuItem(text = { Text("Video") }, leadingIcon = { Icon(Icons.Rounded.Videocam, null) }, onClick = {
-                                attach = false; pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                            })
-                            // GIF (user, 11 Dec 2026): Giphy / Tenor on a screen of its own (not a browser tab) — tap a GIF to send it here.
-                            DropdownMenuItem(text = { Text("GIF") }, leadingIcon = { Icon(Icons.Rounded.Gif, null) }, onClick = {
-                                attach = false; gifFor = com.agani.syncup.pesu.TalkTarget(group = thread.groupId, title = groupName)
-                            })
-                            if (com.agani.syncup.cloud.CloudSession.mine) {
-                                DropdownMenuItem(text = { Text("Cloud") }, leadingIcon = { Icon(Icons.Rounded.Cloud, null) }, onClick = {
-                                    attach = false; cloudFor = com.agani.syncup.pesu.TalkTarget(group = thread.groupId, title = groupName)
-                                })
-                            }
-                            DropdownMenuItem(text = { Text("Audio file") }, leadingIcon = { Icon(Icons.Rounded.AudioFile, null) }, onClick = {
-                                attach = false; pickAudio.launch("audio/*")
-                            })
-                            DropdownMenuItem(text = { Text("Any file") }, leadingIcon = { Icon(Icons.Rounded.AttachFile, null) }, onClick = {
-                                attach = false; pickFile.launch("*/*")
-                            })
-                            // Location (user, 11 Dec 2026): for now, where I am right now — the coordinates, once.
-                            DropdownMenuItem(text = { Text("Location") }, leadingIcon = { Icon(Icons.Rounded.LocationOn, null) }, onClick = {
-                                attach = false; locating = true
-                            })
-                        }
+                        AttachMenu(
+                            open = attach, onDismiss = { attach = false },
+                            onPhoto = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onVideo = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                            onAudio = { pickAudio.launch("audio/*") },
+                            onFile = { pickFile.launch("*/*") },
+                            onLocation = { locating = true },
+                            onGif = { gifFor = TalkTarget(group = thread.groupId, title = groupName) },
+                            onCloud = { cloudFor = TalkTarget(group = thread.groupId, title = groupName) },
+                            onBattery = { batterySheet = true },
+                        )
                     }
                 },
             )
@@ -1018,8 +1000,8 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
             onReact = { e -> scope.launch { toast(thread.react(m, e)) } },
             onMoreEmoji = { picking = m },
             onReply = { replyTo = m; editing = null },
-            onForward = { forwarding = m },
-            onEdit = if (m.mine && m.text.isNotBlank()) { { editing = m; replyTo = null; draft = m.text } } else null,
+            onForward = if (BatteryMessage.parse(m.text) == null) { { forwarding = m } } else null,  // a battery stays its owner's
+            onEdit = if (m.mine && m.text.isNotBlank() && BatteryMessage.parse(m.text) == null) { { editing = m; replyTo = null; draft = m.text } } else null,
             extra = privateName?.let { "Message $it privately" to Icons.AutoMirrored.Rounded.Chat },
             onExtra = { sender?.let { messagePrivately(it) } },
             onDelete = if (m.mine || g?.owner == true) { { deleting = m } } else null,  // anyone's, as the group's Owner
@@ -1045,6 +1027,12 @@ internal fun GroupChatScreen(thread: PesuGroupThread, onBack: () -> Unit, onPriv
             draft = ""; replyTo = null; cloudFor = null
         }
     }
+    if (batterySheet) BatterySheet(groupName, direct = false, theirs = null, caption = draft, canSend = true, onSend = { t ->
+        val queued = thread.queue(t, replyTo)
+        replyTo = null
+        if (BatteryMessage.parse(t)?.caption == draft.trim()) draft = ""  // typed words stay when others were sent
+        scope.launch { thread.deliver(queued)?.let { toast(it) } }
+    }, onDismiss = { batterySheet = false })
     if (locating) LocationSendSheet(groupName, caption = draft, onSend = { t ->
         val queued = thread.queue(t, replyTo)
         replyTo = null

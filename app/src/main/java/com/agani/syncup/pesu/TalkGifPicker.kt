@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -21,6 +22,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.RemoveModerator
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -32,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.agani.syncup.browser.AdBlocker
+import com.agani.syncup.browser.BrowserSettings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -87,8 +93,12 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
     var siteMenu by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
+    // The site that has shown pictures: it works, so a search of its own that finds nothing isn't "didn't open".
+    var seen by remember { mutableStateOf<GifSite?>(null) }
     var picked by remember { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    // The shield in the top bar (user, 1 Jan 2027): on every time this opens, unless "Block ads" is off in Settings; off = this time only.
+    var blockAds by remember { mutableStateOf(BrowserSettings.blockAds) }
 
     fun open(s: GifSite) {
         site = s
@@ -102,13 +112,23 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
         if (!site.owns(url) || failed) return
         val next = GifSite.entries.getOrNull(site.ordinal + 1)
         if (auto && next != null) {
-            problem = "${site.label} didn't open here — showing ${next.label}"
+            note = "${site.label} didn't open here — showing ${next.label}"
             web?.stopLoading()
             open(next)
         } else {
             failed = true
             loading = false
         }
+    }
+
+    // A page can open and still be empty (its script refused: Gifer, 1 Jan 2027). No picture after a while = it didn't open.
+    LaunchedEffect(site, loading) {
+        if (loading || failed || seen == site) return@LaunchedEffect
+        repeat(12) {
+            delay(1_000)
+            if (web?.let { showsPictures(it) } == true) { seen = site; return@LaunchedEffect }
+        }
+        didNotOpen(web?.url)
     }
 
     fun leaveGifPage() {
@@ -120,7 +140,7 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
     fun onGifPage(url: String) {
         if (picked == url) return
         picked = url
-        problem = null
+        note = null
         scope.launch {
             val id = TalkSend.giphyId(url)
             val giferId = TalkSend.giferId(url)
@@ -140,7 +160,7 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
             val v = TalkSend.bestFit(versions)
             if (v == null) {
                 picked = null
-                problem = if (versions.isEmpty()) "Couldn't get that GIF. Try another one." else "That GIF is too big to send. Try another one."
+                note = if (versions.isEmpty()) "Couldn't get that GIF. Try another one." else "That GIF is too big to send. Try another one."
                 leaveGifPage()
                 return@launch
             }
@@ -158,7 +178,8 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
     ) {
         BackHandler {
             val w = web
-            if (w != null && w.canGoBack()) w.goBack() else onClose()
+            // The sites that didn't open are in its history too: nothing to go back to from the note.
+            if (w != null && w.canGoBack() && !failed) w.goBack() else onClose()
         }
         Surface(Modifier.fillMaxSize(), color = cs.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
@@ -168,6 +189,15 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
                         Text("Send a GIF to ${target.title}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(if (caption.isNotBlank()) "With: \"${caption.trim().take(40)}\"" else "Tap a GIF to pick it", fontSize = 12.5.sp,
                             color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = {
+                        blockAds = !blockAds
+                        note = if (blockAds) "Ads are blocked" else "Ads are allowed this time"
+                        if (!failed) web?.reload()
+                    }) {
+                        Icon(if (blockAds) Icons.Rounded.Shield else Icons.Rounded.RemoveModerator,
+                            if (blockAds) "Ads are blocked. Allow them this time" else "Ads are allowed. Block them",
+                            tint = if (blockAds) cs.primary else cs.onSurfaceVariant)
                     }
                     Box {
                         TextButton(onClick = { siteMenu = true }) {
@@ -194,8 +224,41 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
                                 settings.domStorageEnabled = true
                                 settings.mediaPlaybackRequiresUserGesture = false
                                 webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { loading = true; failed = false }
-                                    override fun onPageFinished(view: WebView, url: String?) { loading = false }
+                                    // With a DNS on (Settings → DNS), pages go through SyncUp's own proxy, which asks each page
+                                    // who it is. Unanswered, every GIF site failed (OnePlus 5, 1 Jan 2027). The default profile, like Normal tabs.
+                                    override fun onReceivedHttpAuthRequest(view: WebView?, handler: android.webkit.HttpAuthHandler?, host: String?, realm: String?) {
+                                        if (handler != null && com.agani.syncup.dns.DnsServices.answerProxyAuth(handler, host, realm, "normal")) return
+                                        super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                                    }
+
+                                    // The page's site, for the ad blocker. WebView's own threads read it.
+                                    @Volatile private var pageHost = ""
+
+                                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                        val url = request.url.toString()
+                                        if (request.isForMainFrame) {
+                                            pageHost = request.url.host.orEmpty().lowercase()
+                                            return null
+                                        }
+                                        TalkSend.giferFile(ctx, url, request.requestHeaders?.get("User-Agent"))?.let { return it }
+                                        // Ads: the browser's own blocker (user, 1 Jan 2027: they covered Gifer's page).
+                                        val accept = request.requestHeaders?.entries?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
+                                        if (blockAds && AdBlocker.shouldBlock(url, pageHost, accept)) {
+                                            AdBlocker.counted()
+                                            return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                        return null
+                                    }
+
+                                    private fun hideAds(view: WebView, url: String?) {
+                                        if (blockAds) AdBlocker.hideAdsJs(android.net.Uri.parse(url.orEmpty()).host.orEmpty().lowercase())?.let { view.evaluateJavascript(it, null) }
+                                    }
+
+                                    override fun onPageCommitVisible(view: WebView, url: String?) = hideAds(view, url)
+
+                                    // "Didn't open" stays until another try: the browser's own error page also starts as a page.
+                                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { loading = !failed }
+                                    override fun onPageFinished(view: WebView, url: String?) { loading = false; hideAds(view, url) }
                                     override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                                         val u = url.orEmpty()
                                         GifSite.of(u)?.let { site = it }
@@ -234,12 +297,12 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
                             }
                         }
                     }
-                    problem?.let {
+                    note?.let {
                         Surface(Modifier.align(Alignment.BottomCenter).padding(16.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                             color = cs.inverseSurface) {
                             Text(it, color = cs.inverseOnSurface, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                         }
-                        androidx.compose.runtime.LaunchedEffect(it) { delay(3_000); problem = null }
+                        LaunchedEffect(it) { delay(3_000); note = null }
                     }
                     if (failed) Surface(Modifier.fillMaxSize(), color = cs.surface) {
                         Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -256,6 +319,12 @@ fun GifPickScreen(target: TalkTarget, onClose: () -> Unit, caption: String = "",
             }
         }
     }
+}
+
+/** Does the page show any picture of its own? Ads don't count: they sit in frames. */
+private suspend fun showsPictures(web: WebView): Boolean {
+    val js = "[].some.call(document.querySelectorAll('img,video,canvas'),function(e){return e.clientWidth>60&&e.clientHeight>40})"
+    return suspendCancellableCoroutine<String?> { c -> web.evaluateJavascript(js) { if (c.isActive) c.resume(it) } } == "true"
 }
 
 /** A Tenor GIF page's own files: its share tags and the GIF / video it shows (never guessed). */

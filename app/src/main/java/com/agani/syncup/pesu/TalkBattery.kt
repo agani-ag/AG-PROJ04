@@ -50,6 +50,7 @@ object TalkBattery {
     /** The phone's battery now, or null if the system didn't say. */
     fun read(context: Context): Reading? {
         val i: Intent = context.applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        if (!i.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) return null  // a TV: no battery, though it says 100 %
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
         if (level < 0 || scale <= 0) return null

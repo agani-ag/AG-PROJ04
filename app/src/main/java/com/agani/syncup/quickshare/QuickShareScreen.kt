@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -42,6 +41,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SwipeDown
 import androidx.compose.material.icons.rounded.TextFields
@@ -126,11 +127,11 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
     var afterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Send → Text or link: the "Send text" screen, and what's typed there (kept while it's being sent).
     var composing by rememberSaveable { mutableStateOf(false) }
-    // Over the internet (devices/InternetShare.kt): the files to send (empty = start there), and files shared in
-    // from another app waiting for "nearby or over the internet?".
+    // The other one isn't there now (devices/InternetShare.kt): the files to send. And files shared in from another app,
+    // waiting for "nearby, phone or computer, or later?".
     var internet by remember { mutableStateOf<List<Uri>?>(null) }
     var sharedWhere by remember { mutableStateOf<List<Uri>?>(null) }
-    // A Share code from a QR / link: straight to "Receive with a code".
+    // The code of a file left for a day, from a QR or a link.
     var receiveCode by remember { mutableStateOf<String?>(null) }
     val pendingCode = com.agani.syncup.devices.Drops.pendingCode
     LaunchedEffect(pendingCode) {
@@ -138,6 +139,25 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
             receiveCode = pendingCode
             com.agani.syncup.devices.Drops.pendingCode = null
         }
+    }
+    // Files straight to and from another phone or a computer's browser (p2p/). It goes on when this page is left.
+    var computer by rememberSaveable { mutableStateOf(com.agani.syncup.p2p.P2p.on) }
+    val p2pCode = com.agani.syncup.p2p.P2p.pendingCode
+    LaunchedEffect(p2pCode) {
+        if (p2pCode != null) {
+            com.agani.syncup.p2p.P2p.pendingCode = null
+            computer = true
+            com.agani.syncup.p2p.P2p.join(context, p2pCode)
+        }
+    }
+    fun toComputer(uris: List<Uri>) {
+        computer = true
+        com.agani.syncup.p2p.P2p.send(context, uris) { Toast.makeText(context, "Some of those files can't be read", Toast.LENGTH_SHORT).show() }
+    }
+    val pickLater = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) internet = it }
+    fun later() {
+        val ready = com.agani.syncup.p2p.P2p.queued.map { it.uri }
+        if (ready.isNotEmpty()) internet = ready else pickLater.launch(arrayOf("*/*"))
     }
     var draft by rememberSaveable { mutableStateOf("") }
     var draftSecret by rememberSaveable { mutableStateOf(false) }
@@ -277,19 +297,28 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
             QuickShare.busy -> confirmStop = true
             QuickShare.phase != QsPhase.IDLE -> QuickShare.reset()
             composing -> composing = false
+            computer -> {
+                // Connected: it goes on without this page. Still connecting, or over: that's the end of it.
+                val before = com.agani.syncup.p2p.P2p.session
+                if (!com.agani.syncup.p2p.P2p.on) com.agani.syncup.p2p.P2p.leave()
+                if (before == null || com.agani.syncup.p2p.P2p.on || before.ever) computer = false
+            }
             else -> onBack()
         }
     }
-    BackHandler(enabled = QuickShare.phase != QsPhase.IDLE || composing) { back() }
+    BackHandler(enabled = QuickShare.phase != QsPhase.IDLE || composing || computer) { back() }
     val writing = composing && QuickShare.phase == QsPhase.IDLE
 
     Box(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column(Modifier.fillMaxSize()) {
-            ToolTopBar(if (writing) "Send text" else "SyncUp Share", onBack = ::back)
+            ToolTopBar(if (writing) "Send text" else if (computer && QuickShare.phase == QsPhase.IDLE) "Phone or computer" else "SyncUp Share", onBack = ::back)
             val inGroup = com.agani.syncup.group.GroupLink.inGroup
             when (QuickShare.phase) {
                 // In a group: its files and photos are here (2 in 1, user 2 Dec 2026) — sending to one phone waits.
-                QsPhase.IDLE -> if (inGroup && !writing) com.agani.syncup.group.GroupInShare()
+                QsPhase.IDLE -> if (computer && !writing) com.agani.syncup.p2p.ComputerPage(onLater = ::later)
+                else if (inGroup && !writing) com.agani.syncup.group.GroupInShare()
+                // Joining a group with its code: the 4 digits, until the host lets this phone in.
+                else if (com.agani.syncup.group.GroupLink.active && !writing) com.agani.syncup.group.GroupJoiningView(ToolTint.BLUE)
                 else if (writing) TextComposer(
                     value = draft,
                     onValue = { draft = it },
@@ -300,7 +329,7 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
                     permissionNote = permissionNote,
                     onSend = { pickSheet = true },
                     onReceive = { withPermissions(receiving = true) { QuickShare.startReceiving() } },
-                    onInternet = { internet = emptyList() },
+                    onComputer = { computer = true },
                     onRename = { renaming = true },
                     onOpenSettings = { openAppSettings(context) },
                     tileOn = QuickShare.tileAdded,
@@ -406,15 +435,21 @@ fun QuickShareScreen(onBack: () -> Unit, onOpenDownloads: () -> Unit, onOpenLink
         )
     }
 
-    internet?.let { files -> com.agani.syncup.devices.InternetShareSheet(files) { internet = null } }
+    internet?.let { files -> com.agani.syncup.devices.InternetShareSheet(files, onSent = { com.agani.syncup.p2p.P2p.queued = emptyList() }) { internet = null } }
     receiveCode?.let { c -> com.agani.syncup.devices.ReceiveCodeSheet(onDismiss = { receiveCode = null }, initial = c) }
     sharedWhere?.let { files ->
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { sharedWhere = null },
+            containerColor = cs.dialogSurface,
             title = { Text(if (files.size == 1) "Send this file" else "Send ${files.size} files") },
-            text = { Text("To a phone near you, or over the internet (far away, your other devices, or a code)?") },
-            confirmButton = { TextButton(onClick = { sharedWhere = null; send(files) }) { Text("A phone nearby") } },
-            dismissButton = { TextButton(onClick = { sharedWhere = null; internet = files }) { Text("Over the internet") } },
+            text = {
+                Column {
+                    SheetOption(Icons.Rounded.Smartphone, "To a phone nearby, without internet") { sharedWhere = null; send(files) }
+                    SheetOption(Icons.Rounded.Computer, "To a phone or computer, any size") { sharedWhere = null; toComputer(files) }
+                    SheetOption(Icons.Rounded.Schedule, "For later, or in Talk") { sharedWhere = null; internet = files }
+                }
+            },
+            confirmButton = { TextButton(onClick = { sharedWhere = null }) { Text("Cancel") } },
         )
     }
     if (confirmStop) {
@@ -440,7 +475,7 @@ private fun Home(
     permissionNote: Boolean,
     onSend: () -> Unit,
     onReceive: () -> Unit,
-    onInternet: () -> Unit,
+    onComputer: () -> Unit,
     onRename: () -> Unit,
     onOpenSettings: () -> Unit,
     /** The SyncUp Share tile is in Quick Settings. */
@@ -456,19 +491,10 @@ private fun Home(
                 ActionCard(Icons.Rounded.ArrowDownward, "Receive", "Let a nearby phone send to you", ToolTint.GREEN, Modifier.weight(1f), onReceive)
             }
         }
-        item(key = "internet") {
-            // Far away, to my own devices, or by a code (SyncUp Live + drops).
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 12.dp).fillMaxWidth().appCard(CardShape).clickable(onClick = onInternet).padding(16.dp),
-            ) {
-                Icon(Icons.Rounded.Public, null, tint = ToolTint.VIOLET.icon, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Over the internet", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
-                    Text("Send far away, to your other devices, or receive with a code", fontSize = 13.sp, color = cs.onSurfaceVariant)
-                }
-            }
+        item(key = "computer") { com.agani.syncup.p2p.ComputerCard(Modifier.padding(top = 12.dp), onComputer) }
+        // A SyncUp Group in Share files (not while in one already: this page then points to it).
+        if (!com.agani.syncup.group.GroupLink.active) item(key = "group") {
+            com.agani.syncup.group.StartOrJoinCard(com.agani.syncup.group.GroupMode.SHARE, Modifier.padding(top = 12.dp))
         }
         if (permissionNote) {
             item(key = "permission") {
@@ -1016,7 +1042,7 @@ private fun Initial(name: String, size: Int = 36, soft: Boolean = false) {
     }
 }
 
-private fun kindIcon(name: String, mime: String): ImageVector = when (FileKind.of(name, mime)) {
+internal fun kindIcon(name: String, mime: String): ImageVector = when (FileKind.of(name, mime)) {
     FileKind.VIDEO -> Icons.Rounded.Movie
     FileKind.MUSIC -> Icons.Rounded.MusicNote
     FileKind.IMAGE -> Icons.Rounded.Image
@@ -1025,8 +1051,10 @@ private fun kindIcon(name: String, mime: String): ImageVector = when (FileKind.o
     FileKind.OTHER -> Icons.Rounded.InsertDriveFile
 }
 
-private fun openFile(context: android.content.Context, f: QsFile) {
-    val saved = f.savedUri ?: return
+private fun openFile(context: android.content.Context, f: QsFile) { f.savedUri?.let { openSaved(context, it, f.name, f.mime) } }
+
+/** Open a file saved by SyncUp Share ([saved]: its content address, or its path on Android 9 and older). */
+internal fun openSaved(context: android.content.Context, saved: String, name: String, mime: String) {
     val uri = if (saved.startsWith("content://")) {
         Uri.parse(saved)
     } else {
@@ -1034,7 +1062,7 @@ private fun openFile(context: android.content.Context, f: QsFile) {
     }
     runCatching {
         context.startActivity(
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, Files.mimeFor(f.name, f.mime))
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, Files.mimeFor(name, mime))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }.onFailure { Toast.makeText(context, "No app here can open this file", Toast.LENGTH_SHORT).show() }

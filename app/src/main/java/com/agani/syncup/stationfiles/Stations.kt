@@ -12,8 +12,6 @@ import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.agani.syncup.BuildConfig
 import com.agani.syncup.data.ApiClient
 import com.agani.syncup.data.RadioChannel
@@ -314,14 +312,7 @@ object Stations {
 
     // ------------------------------------------------------------------ signing in
     private val tokens = ConcurrentHashMap<String, String>()
-    private val pins: SharedPreferences by lazy {
-        val masterKey = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        EncryptedSharedPreferences.create(
-            app, "station_pins", masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }
+    private val pins: SharedPreferences by lazy { com.agani.syncup.data.SecurePrefs.get(app, "station_pins") }
 
     /** The sign-in to send to [key]'s station, if any. */
     internal fun token(key: String): String? = tokens[key]

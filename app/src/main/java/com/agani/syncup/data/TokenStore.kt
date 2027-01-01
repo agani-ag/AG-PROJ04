@@ -2,29 +2,21 @@ package com.agani.syncup.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import java.util.UUID
 
-/** Encrypted storage for the auth token and session (backed by the Android Keystore). */
+/**
+ * Encrypted storage for the auth token and session (backed by the Android Keystore). Cheap to create:
+ * the encrypted store is opened once for the whole app ([SecurePrefs]), and only when first read.
+ */
 class TokenStore(context: Context) {
+    private val app = context.applicationContext
 
     // Plain prefs for a stable per-install device id (must survive logout/clear()).
-    private val devicePrefs: SharedPreferences =
-        context.getSharedPreferences("device_prefs", Context.MODE_PRIVATE)
+    private val devicePrefs: SharedPreferences
+        get() = app.getSharedPreferences("device_prefs", Context.MODE_PRIVATE)
 
-    private val prefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "auth_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }
+    private val prefs: SharedPreferences
+        get() = SecurePrefs.get(app, "auth_prefs")
 
     fun saveToken(token: String) = prefs.edit().putString(KEY_TOKEN, token).apply()
     fun token(): String? = prefs.getString(KEY_TOKEN, null)

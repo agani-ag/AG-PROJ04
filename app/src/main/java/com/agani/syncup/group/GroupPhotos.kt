@@ -822,7 +822,7 @@ object GroupPhotos {
         fun stop() {
             alive = false
             pump?.cancel()
-            inFlight.keys.forEach { GroupLink.cancel(it) }
+            inFlight.keys.forEach { GroupLink.cancel(endpointId, it) }
             inFlight.clear()
             movedAt.clear()
         }
@@ -932,13 +932,21 @@ object GroupPhotos {
                     openKey = -1
                     continue
                 }
-                val payload = GroupLink.payload(GroupMode.PHOTOS, piece(next.kind, next.photo.id, next.piece * PIECE, buf, n))
-                p.inFlight[payload.id] = key to next.piece
-                p.movedAt[payload.id] = System.currentTimeMillis()
-                if (!GroupLink.send(p.endpointId, payload)) {
-                    p.inFlight.remove(payload.id)
-                    p.movedAt.remove(payload.id)
-                    synchronized(next.going) { next.going.sent.clear(next.piece) }
+                val payload = GroupLink.payload(GroupMode.PHOTOS, piece(next.kind, next.photo.id, next.piece * PIECE, buf, n), bulk = true)
+                // Far-away phones who still need this piece get it in the same go (one upload for all of them).
+                val to = listOf(p) + peers.values.filter { o ->
+                    o !== p && GroupLink.oneCopy(p.endpointId, o.endpointId) && alsoNeeds(o, next.photo, key, next.piece, next.going.count)
+                }
+                to.forEach {
+                    it.inFlight[payload.id] = key to next.piece
+                    it.movedAt[payload.id] = System.currentTimeMillis()
+                }
+                if (!GroupLink.send(to.map { it.endpointId }, payload)) {
+                    to.forEach {
+                        it.inFlight.remove(payload.id)
+                        it.movedAt.remove(payload.id)
+                        it.going[key]?.let { g -> synchronized(g) { g.sent.clear(next.piece) } }
+                    }
                     delay(500)
                 }
             }
@@ -947,13 +955,20 @@ object GroupPhotos {
         }
     }
 
+    /** Whether [o] needs this piece too — then it's marked as sent to it. */
+    private fun alsoNeeds(o: Peer, photo: GroupPhoto, key: Long, piece: Int, count: Int): Boolean {
+        if (!o.alive || o.pump == null || o.inFlight.size >= WINDOW || key in o.has || !canSend(o, photo)) return false
+        val g = o.going.getOrPut(key) { Going(count) }
+        return synchronized(g) { !g.sent.get(piece).also { g.sent.set(piece) } }
+    }
+
     /** Pieces that stopped moving (their report never came): free their places and send them again. */
     private fun resendStuck(p: Peer) {
         val now = System.currentTimeMillis()
         p.inFlight.keys.filter { now - (p.movedAt[it] ?: 0L) > STUCK_MS }.forEach { id ->
             val (key, piece) = p.inFlight.remove(id) ?: return@forEach
             p.movedAt.remove(id)
-            GroupLink.cancel(id)
+            GroupLink.cancel(p.endpointId, id)
             p.going[key]?.let { g -> synchronized(g) { g.sent.clear(piece) } }
             p.dirty = true
             if (BuildConfig.DEBUG) Log.d(TAG, "piece $piece of ${key shr 1} stuck on the way to ${p.name}: sending again")

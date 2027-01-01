@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.drawable.AnimatedImageDrawable
 import android.os.Build
+import android.view.Gravity
+import android.view.SurfaceView
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -25,11 +28,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.ui.AspectRatioFrameLayout
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -187,40 +204,89 @@ private class MovieView(context: Context) : View(context) {
     }
 }
 
-/** An MP4 that plays like a GIF: looped, silent, no buttons (Cloudinary video with the GIF mark). */
+/**
+ * An MP4 that plays like a GIF: looped, silent, no buttons (Cloudinary video with the GIF mark). [still] is its
+ * first picture, shown until it moves.
+ *
+ * Kept light, for chats full of them on older phones (1 Jan 2027): a player with only a video part, without
+ * PlayerView's whole set of controls, made only once the GIF has stayed on screen for a moment — not for the ones a
+ * fast scroll passes — and paused while SyncUp is hidden. A SurfaceView on purpose: the GIF moves without SyncUp
+ * drawing a single frame (measured on a OnePlus 5; a TextureView redraws the page for each of its frames).
+ */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun GifVideo(url: String, modifier: Modifier = Modifier, badge: Boolean = true, userAgent: String = "", referer: String = "") {
+fun GifVideo(url: String, modifier: Modifier = Modifier, badge: Boolean = true, userAgent: String = "", referer: String = "", still: String? = null) {
     val context = LocalContext.current
-    // Played from the phone (user, 11 Dec 2026: "not moving continuously"): streamed, every loop fetched it again
-    // and it stalled at each restart. Downloaded once into the cache, it loops without a pause; the link only if
-    // that fails.
-    var source by remember(url) { mutableStateOf<String?>(null) }
-    LaunchedEffect(url) { source = GifCache.file(context, url, userAgent, referer)?.let { android.net.Uri.fromFile(it).toString() } ?: url }
-    val player = remember(url) {
-        androidx.media3.exoplayer.ExoPlayer.Builder(context).build().apply {
-            repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL
-            volume = 0f
-            playWhenReady = true
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var player by remember(url) { mutableStateOf<ExoPlayer?>(null) }
+    var moving by remember(url) { mutableStateOf(false) }
+    var ratio by remember(url) { mutableStateOf(0f) }
+    LaunchedEffect(url) {
+        delay(GIF_SETTLE_MS)
+        // Played from the phone (user, 11 Dec 2026: "not moving continuously"): streamed, every loop fetched it again
+        // and it stalled at each restart. Downloaded once into the cache, it loops without a pause; the link only if
+        // that fails.
+        val source = GifCache.file(context, url, userAgent, referer)?.let { android.net.Uri.fromFile(it).toString() } ?: url
+        player = gifPlayer(context).apply {
+            addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() { moving = true }
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
+            })
+            setMediaItem(MediaItem.fromUri(source))
+            playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            prepare()
         }
     }
-    LaunchedEffect(source) {
-        val s = source ?: return@LaunchedEffect
-        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(s))
-        player.prepare()
+    DisposableEffect(player) {
+        val p = player
+        val watch = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_START) p?.play() else if (e == Lifecycle.Event.ON_STOP) p?.pause()
+        }
+        lifecycle.addObserver(watch)
+        onDispose { lifecycle.removeObserver(watch); p?.release() }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
     Box(modifier.background(Color.Black)) {
-        AndroidView(
-            factory = {
-                androidx.media3.ui.PlayerView(it).apply {
-                    useController = false
-                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    this.player = player
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        player?.let { p ->
+            AndroidView(
+                factory = {
+                    // Fills the box, the sides cut off (ZOOM), inside a frame that clips it.
+                    val surface = SurfaceView(it)
+                    val zoom = AspectRatioFrameLayout(it).apply {
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        addView(surface, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    }
+                    FrameLayout(it).apply {
+                        addView(zoom, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+                        p.setVideoSurfaceView(surface)
+                    }
+                },
+                update = { v -> (v.getChildAt(0) as AspectRatioFrameLayout).setAspectRatio(ratio) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (!moving && still != null) {
+            coil.compose.AsyncImage(model = still, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
         if (badge) GifBadge(Modifier.align(Alignment.BottomStart))
     }
+}
+
+/** How long a GIF must stay on screen before its player is made. */
+private const val GIF_SETTLE_MS = 150L
+
+/** A player for one short silent loop: no sound or subtitle parts, and only a few seconds kept in memory. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun gifPlayer(context: Context): ExoPlayer {
+    val videoOnly = RenderersFactory { handler, video, _, _, _ ->
+        arrayOf(MediaCodecVideoRenderer(context, MediaCodecSelector.DEFAULT, 0L, true, handler, video, 0))
+    }
+    return ExoPlayer.Builder(context, videoOnly)
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2_000, 4_000, 250, 500).build())
+        .build()
+        .apply {
+            repeatMode = Player.REPEAT_MODE_ALL
+            volume = 0f
+        }
 }

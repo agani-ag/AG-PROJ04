@@ -277,7 +277,7 @@ object WatchParty {
      * doing something else, switch it to watching [source]. [onStarted] runs once it's on (the player
      * opens then).
      */
-    fun startHosting(name: String, source: WatchSource, onStarted: () -> Unit) {
+    fun startHosting(name: String, source: WatchSource, far: Boolean = false, onStarted: () -> Unit) {
         if (GroupLink.active) {
             if (!GroupLink.isHost) return
             expectPlayer()
@@ -290,7 +290,7 @@ object WatchParty {
         }
         expectPlayer()
         startingHere = true
-        val ok = GroupLink.startGroup(name.trim().ifBlank { "$myName's Watch Party" }, GroupMode.WATCH)
+        val ok = GroupLink.startGroup(name.trim().ifBlank { "$myName's Watch Party" }, GroupMode.WATCH, nearbyToo = !far, far = far)
         startingHere = false
         if (!ok) return
         addVideo(source, startNow = true)
@@ -701,14 +701,32 @@ object WatchParty {
             synchronized(sent) { sent.set(piece) }
             g.cursor[v.id] = piece + 1
             val payload = GroupLink.streamPayload(GroupMode.WATCH, PartyWire.chunk(v.id, offset, buf, n))
-            g.inFlight[payload.id] = v.id to piece
-            g.movedAt[payload.id] = System.currentTimeMillis()
-            if (!GroupLink.send(g.endpointId, payload)) {
-                g.inFlight.remove(payload.id)
-                g.movedAt.remove(payload.id)
-                synchronized(sent) { sent.clear(piece) }
+            // Far-away guests who still need this piece get it in the same go (one upload for all of them).
+            val to = listOf(g) + guests.values.filter { o -> o !== g && GroupLink.oneCopy(g.endpointId, o.endpointId) && alsoNeeds(o, v, piece) }
+            to.forEach {
+                it.inFlight[payload.id] = v.id to piece
+                it.movedAt[payload.id] = System.currentTimeMillis()
+            }
+            if (!GroupLink.send(to.map { it.endpointId }, payload)) to.forEach {
+                it.inFlight.remove(payload.id)
+                it.movedAt.remove(payload.id)
+                it.sentOf(v.id).let { s -> synchronized(s) { s.clear(piece) } }
             }
         }
+    }
+
+    /** Whether [o] needs this piece soon too — then it's marked as sent to it. */
+    private fun alsoNeeds(o: Guest, v: WatchVideo, piece: Int): Boolean {
+        if (o.pump == null || o.inFlight.size >= WINDOW || piece !in ahead(o, v)) return false
+        val sent = o.sentOf(v.id)
+        return synchronized(sent) { !sent.get(piece).also { sent.set(piece) } }
+    }
+
+    /** The pieces [g] should have by now: from where its player reads, about 3 minutes on. */
+    private fun ahead(g: Guest, v: WatchVideo): IntRange {
+        val last = ((v.size + CHUNK - 1) / CHUNK).toInt() - 1
+        val at = g.readAt[v.id] ?: 0L
+        return (at / CHUNK).toInt().coerceIn(0, last)..((at + aheadBytes(v)) / CHUNK).toInt().coerceIn(0, last)
     }
 
     /** Pieces that stopped moving (their transfer report never came) free their places and go again. */
@@ -717,7 +735,7 @@ object WatchParty {
         g.inFlight.keys.filter { now - (g.movedAt[it] ?: 0L) > STUCK_MS }.forEach { id ->
             val (videoId, piece) = g.inFlight.remove(id) ?: return@forEach
             g.movedAt.remove(id)
-            GroupLink.cancel(id)
+            GroupLink.cancel(g.endpointId, id)
             g.sent[videoId]?.let { synchronized(it) { it.clear(piece) } }
         }
     }
@@ -730,8 +748,9 @@ object WatchParty {
         val v = queue.toList().firstOrNull { it.id == currentId } ?: return null
         if (v.isLink || v.size <= 0 || !tracks.containsKey(v.id)) return null
         val count = ((v.size + CHUNK - 1) / CHUNK).toInt()
-        val base = ((g.readAt[v.id] ?: 0L) / CHUNK).toInt().coerceIn(0, count - 1)
-        val limit = (((g.readAt[v.id] ?: 0L) + aheadBytes(v)) / CHUNK).toInt().coerceIn(0, count - 1)
+        val soon = ahead(g, v)
+        val base = soon.first
+        val limit = soon.last
         val sent = g.sentOf(v.id)
         val from = (g.cursor[v.id] ?: base).coerceIn(0, count)
         val piece = synchronized(sent) {

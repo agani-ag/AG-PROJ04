@@ -143,6 +143,10 @@ dependencies {
     // CameraX above) — no Google scanner; R8 keeps only the QR parts.
     implementation("com.google.zxing:core:3.5.3")
 
+    // Talk calls and big files straight to another device (user, 1 Jan 2027): WebRTC, a maintained build of Google's
+    // library (BSD); needs the org.webrtc and org.jni_zero rules in proguard-rules.pro.
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")

@@ -33,6 +33,18 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             runCatching { kotlinx.coroutines.runBlocking { com.agani.syncup.pesu.TalkBattery.report(applicationContext, force = true) } }
             return
         }
+        // A Talk call: somebody rings, or it's over — no name in the push, the phone asks who it is (calls/Calls.kt).
+        if (message.data["type"] == "talk_call") {
+            val id = message.data["call"] ?: return
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(9_000) {
+                        com.agani.syncup.calls.Calls.onPush(applicationContext, id, message.data["state"].orEmpty(), message.data["client"].orEmpty())
+                    }
+                }
+            }
+            return
+        }
         if (message.data["type"] == "sync") {
             com.agani.syncup.sync.SyncPingWorker.enqueue(applicationContext, message.data["what"])
             return

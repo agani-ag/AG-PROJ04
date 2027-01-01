@@ -244,7 +244,7 @@ class MainActivity : FragmentActivity() {
                         pendingActionId.value = null
                     }
                 }
-                Box(Modifier.fillMaxSize()) {
+                com.agani.syncup.calls.WithCallStrip {
                     // Crash trace is always saved silently; only devs see the raw-trace dialog.
                     if (com.agani.syncup.BuildConfig.DEBUG) {
                         com.agani.syncup.ui.CrashReportDialog()
@@ -374,6 +374,16 @@ class MainActivity : FragmentActivity() {
                     com.agani.syncup.qr.Qr.PEOPLE -> {
                         com.agani.syncup.people.People.pendingCode = code
                         openToolRequest.value = com.agani.syncup.tools.ToolsPage.PEOPLE.name to null
+                    }
+                    // A SyncUp Group's invite: ask the host, wherever they are (the Group page shows the 4 digits).
+                    com.agani.syncup.qr.Qr.GROUP -> {
+                        com.agani.syncup.group.GroupLink.joinFar(code)
+                        openToolRequest.value = com.agani.syncup.tools.ToolsPage.GROUP.name to null
+                    }
+                    // A computer's (or phone's) share code: connect to it, files go straight.
+                    com.agani.syncup.qr.Qr.P2P -> {
+                        com.agani.syncup.p2p.P2p.pendingCode = code
+                        openToolRequest.value = com.agani.syncup.tools.ToolsPage.QUICK_SHARE.name to null
                     }
                 }
     }

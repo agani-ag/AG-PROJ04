@@ -112,7 +112,7 @@ private class SceneLeaf(x: Float, y: Float, val dur: Float, val color: Color) {
 }
 
 /** One cloud (three white ovals, as one shape so they don't double up where they overlap). */
-private class SceneCloud(x: Float, y: Float, s: Float, val alpha: Float) {
+private class SceneCloud(x: Float, val y: Float, s: Float, val alpha: Float) {
     val path = Path().apply {
         addOval(Rect(x - 30 * s, y - 9 * s, x + 30 * s, y + 9 * s))
         addOval(Rect(x + 14 * s - 17 * s, y - 7 * s - 11 * s, x + 14 * s + 17 * s, y - 7 * s + 11 * s))
@@ -273,6 +273,9 @@ private fun rainDrops(n: Int, seed: Long, heavy: Boolean): FloatArray {
     return a
 }
 
+/** The land (hills, meadow) never reaches above this. */
+private const val LAND_TOP = 198f
+
 private val MOON_C = Offset(268f, 104f)
 private const val MOON_R = 20f
 
@@ -373,7 +376,7 @@ internal class SkyLook(now: ForestNow) {
     // The sun's arc, sunrise (left) → sunset (right).
     val sun: Offset = now.sunFraction.toFloat().let { f -> Offset(24 + f * (W - 48), 250 - sin(f * PI.toFloat()) * 170) }
     val sunCore = Color(if (now.time == ForestTime.DAWN || now.time == ForestTime.DUSK) 0xFFFFE2B0 else 0xFFFFF7DC)
-    val sunGlow = Brush.radialGradient(0f to Color(0xFFFFF6D8), .25f to Color(0xE6FFE7A3), 1f to Color(0x00FFE7A3), center = sun, radius = 110f)
+    val sunGlow = Brush.radialGradient(0f to Color(0xFFFFF6D8), .25f to Color(0xE6FFE7A3), 1f to Color(0x00FFE7A3), center = Offset.Zero, radius = 110f)
 
     private val moon: SceneMoon? = if (ForestExtra.MOON in extras) SceneMoon(now.moon.lit, now.moon.waxing) else null
 
@@ -416,10 +419,26 @@ internal class SkyLook(now: ForestNow) {
 
     private val scratch = Path() // rain and birds, rebuilt every frame without allocating
 
+    // How this screen shows the scene (ForestFit.kt), set before each frame and tap.
+    private var clear = 0f
+    private var widen = 1f
+
+    /** The page's top bar reaches [px] pixels down: what's in the sky stays below it. */
+    fun clearBelow(px: Int, fit: SceneFit) {
+        clear = (px - fit.offY) / fit.s + 3f
+        widen = fit.widen
+    }
+
+    private fun skyY(y: Float): Float = skyBelow(y, clear)
+
+    /** Draws what must reach both edges of a screen wider than the design (sky, land, weather). */
+    private inline fun DrawScope.wide(draw: DrawScope.() -> Unit) = scale(widen, 1f, Offset(W / 2, 0f)) { draw() }
+
     // ------------------------------------------------------------------ positions (also used for taps)
-    fun dragonFlying(t: Float): Offset {
+    fun dragonFlying(t: Float, animate: Boolean): Offset {
+        if (!animate) return Offset(150f, skyY(170f))
         val p = SceneArtwork.dragon.at((t + 6f) / 16f)
-        return Offset(p.x, p.y + 40f + 2.5f * sin(t * 2.6f))
+        return Offset(p.x, skyY(p.y + 40f) + 2.5f * sin(t * 2.6f))
     }
 
     fun dragonflyAt(t: Float): Offset {
@@ -427,17 +446,18 @@ internal class SkyLook(now: ForestNow) {
         return Offset(p.x + .6f * sin(t * 31f), p.y + 10f + .5f * sin(t * 23f))
     }
 
-    fun moonHit(x: Float, y: Float, tol: Float): Boolean = moon != null && hypot(x - MOON_C.x, y - MOON_C.y) <= MOON_R + 2 * tol
+    fun moonHit(x: Float, y: Float, tol: Float): Boolean = moon != null && hypot(x - MOON_C.x, y - skyY(MOON_C.y)) <= MOON_R + 2 * tol
 
     // ------------------------------------------------------------------ the back: sky → meadow
-    fun DrawScope.drawBack(t: Float, top: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>) {
+    /** [still] keeps the land's picture between frames (only the sky's weather and the volcano move). */
+    fun DrawScope.drawBack(t: Float, top: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>, still: SceneStill) {
         val x = extras
-        drawRect(sky, Offset(0f, top), Size(W, H - top))
-        if (ForestExtra.SUN in x) {
-            drawCircle(sunGlow, 110f, sun)
-            drawCircle(sunCore, 21f, sun)
+        wide { drawRect(sky, Offset(0f, top), Size(W, H - top)) }
+        if (ForestExtra.SUN in x) translate(sun.x, skyY(sun.y)) {
+            drawCircle(sunGlow, 110f, Offset.Zero)
+            drawCircle(sunCore, 21f, Offset.Zero)
         }
-        if (stars.isNotEmpty()) {
+        if (stars.isNotEmpty()) wide {
             val starColor = Color(0xFFF3F6FF)
             for (i in 0 until stars.size / 4) {
                 var sy = stars[i * 4 + 1]
@@ -446,7 +466,7 @@ internal class SkyLook(now: ForestNow) {
                 drawCircle(starColor, stars[i * 4 + 2], Offset(stars[i * 4], sy), alpha = a)
             }
         }
-        moon?.let { m ->
+        moon?.let { m -> translate(0f, skyY(MOON_C.y) - MOON_C.y) {
             drawCircle(SceneArtwork.moonGlow, 68f, MOON_C, alpha = m.glowAlpha)
             drawCircle(Color(0xFF2A3446), MOON_R, MOON_C, alpha = .55f)
             m.lit?.let { lit ->
@@ -456,15 +476,15 @@ internal class SkyLook(now: ForestNow) {
                     drawCircle(Color(0xFFE0D4AF), MOON_R * .13f, Offset(MOON_C.x + MOON_R * .28f, MOON_C.y + MOON_R * .3f), alpha = m.craters)
                 }
             }
-        }
+        } }
         if (ForestExtra.STORM_CLOUDS in x) {
-            for ((e, col) in SceneArtwork.stormClouds) drawOval(col, Offset(e[0] - e[2], e[1] - e[3]), Size(e[2] * 2, e[3] * 2), alpha = .95f)
+            wide { for ((e, col) in SceneArtwork.stormClouds) drawOval(col, Offset(e[0] - e[2], e[1] - e[3]), Size(e[2] * 2, e[3] * 2), alpha = .95f) }
             if (ForestExtra.LIGHTNING in x) {
                 val f = sceneFrac((t + 1.5f) / 4.5f)
                 val b = sceneKeyed(SceneArtwork.BOLT, f)
                 if (b > 0f) drawPath(SceneArtwork.bolt, Color(0xFFFFF6C8), alpha = b)
                 val fl = if (animate) sceneKeyed(SceneArtwork.FLASH, f) else 0f
-                if (fl > 0f) drawRect(Color.White, Offset(0f, top), Size(W, H - top), alpha = fl)
+                if (fl > 0f) wide { drawRect(Color.White, Offset(0f, top), Size(W, H - top), alpha = fl) }
             }
         } else {
             val clouds = when {
@@ -474,15 +494,35 @@ internal class SkyLook(now: ForestNow) {
             }
             if (clouds != null) {
                 val dx = if (animate) 24f * sceneTri(sceneFrac(t / 60f)) else 0f
-                translate(dx, 0f) { for (c in clouds) drawPath(c.path, Color.White, alpha = c.alpha) }
+                for (c in clouds) translate(dx, skyY(c.y) - c.y) { drawPath(c.path, Color.White, alpha = c.alpha) }
             }
         }
+        // The volcano stands between the hills and the meadow and moves: on its days the hills are drawn live.
+        val volcanoDay = ForestExtra.VOLCANO in x
+        if (volcanoDay) {
+            wide { drawHills() }
+            sprites[Sprite.O_VOLCANO]?.let { volcano(it, t, animate) }
+        }
+        with(still) {
+            drawStill(land, LAND_TOP, this@SkyLook, volcanoDay) {
+                wide {
+                    if (!volcanoDay) drawHills()
+                    drawMeadow()
+                }
+            }
+        }
+    }
+
+    private fun DrawScope.drawHills() {
         drawPath(SceneArtwork.hills, hills)
-        if (ForestExtra.TREE_LINE in x) {
+        if (ForestExtra.TREE_LINE in extras) {
             drawPath(SceneArtwork.treeLine, Color(0xFF86AE95))
             drawRect(SceneArtwork.mist, Offset(0f, 244f), Size(W, 56f))
         }
-        if (ForestExtra.VOLCANO in x) sprites[Sprite.O_VOLCANO]?.let { volcano(it, t, animate) }
+    }
+
+    private fun DrawScope.drawMeadow() {
+        val x = extras
         if (ForestExtra.DUNES in x) drawPath(SceneArtwork.dunes, Color(0xFFE9CB90))
         // The meadow's far edge feathers into the hills over a few units, not a hard line.
         for (k in 3 downTo 1) translate(0f, -1.3f * k) { drawPath(SceneArtwork.meadow, meadow, alpha = .5f - .12f * k) }
@@ -525,25 +565,27 @@ internal class SkyLook(now: ForestNow) {
     }
 
     /** The flood: water from its edge (lapping) to the front, with glints, rain rings and foam along its edge. */
-    fun DrawScope.drawFlood(t: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>) {
+    fun DrawScope.drawFlood(t: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>) = wide { flood(t, animate, sprites) }
+
+    private fun DrawScope.flood(t: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>) {
         val y0 = floodLine
         val p = scratch
         p.reset()
         val lap = if (animate) t * .9f else 0f
         p.moveTo(-2f, H + 2f)
         var px = -2f
-        while (px <= W + 2f) {
+        while (px <= W + 8f) {
             p.lineTo(px, y0 + 1.6f * sin(px / 19f + lap) + .8f * sin(px / 7f - lap * 1.7f))
             px += 6f
         }
-        p.lineTo(W + 2f, H + 2f)
+        p.lineTo(W + 8f, H + 2f)
         p.close()
         drawPath(p, floodWater)
         // Foam along the edge.
         p.reset()
         px = -2f
         p.moveTo(px, y0 + 1.6f * sin(px / 19f + lap) + .8f * sin(px / 7f - lap * 1.7f))
-        while (px <= W + 2f) {
+        while (px <= W + 8f) {
             px += 6f
             p.lineTo(px, y0 + 1.6f * sin(px / 19f + lap) + .8f * sin(px / 7f - lap * 1.7f))
         }
@@ -582,33 +624,32 @@ internal class SkyLook(now: ForestNow) {
 
     /** The haze over the back rows, drawn between them and the nearer things. */
     fun DrawScope.drawFarHaze() {
-        drawRect(farAir, Offset(0f, 296f), Size(W, 78f))
+        wide { drawRect(farAir, Offset(0f, 296f), Size(W, 78f)) }
     }
 
     // ------------------------------------------------------------------ the front: weather, light, season
     /** Everything drawn over the trees and things. [sprites] holds the pictures loaded so far. */
-    fun DrawScope.drawFront(t: Float, top: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>) {
+    fun DrawScope.drawFront(t: Float, top: Float, animate: Boolean, sprites: Map<Sprite, ImageBitmap>, still: SceneStill) {
         val x = extras
-        if (ForestExtra.DESERT_HAZE in x) drawRect(SceneArtwork.haze, Offset(0f, HORIZON - 30), Size(W, 112f))
-        // The rainbow sits in the sky, behind the dragon (it's drawn first here so nothing flies "behind" it).
-        if (ForestExtra.RAINBOW in x) {
-            drawIntoCanvas { it.saveLayer(Rect(-30f, 90f, 390f, 350f), SceneArtwork.rainbowPaint) }
-            for (i in 0..5) drawArc(SceneArtwork.rainbow[i], 180f, 180f, false, Offset(-20f, 100f + 7f * i), Size(400f, 400f), style = SceneArtwork.rainbowStroke)
-            drawIntoCanvas { it.restore() }
-            sprites[Sprite.O_PUDDLE]?.let { drawSprite(it, Sprite.O_PUDDLE, 262f, 604f, 70f) }
-            sprites[Sprite.O_SHOOTS]?.let { drawSprite(it, Sprite.O_SHOOTS, 120f, 596f, 30f) }
+        // What stands still here is one picture, kept between frames. The dragon comes after it: it only ever flies
+        // in the sky, over the rainbow and well above the grass, so it looks the same as between the two.
+        val rainbow = ForestExtra.RAINBOW in x
+        val haze = ForestExtra.DESERT_HAZE in x
+        if (rainbow || haze || ForestExtra.GRASS in x || ForestExtra.WILDFLOWERS in x) {
+            val puddle = sprites[Sprite.O_PUDDLE]
+            val shoots = sprites[Sprite.O_SHOOTS]
+            val from = if (rainbow) 90f else if (haze) HORIZON - 30 else 370f
+            with(still) { drawStill(front, from, this@SkyLook, puddle, shoots) { wide { drawFrontStill(puddle, shoots) } } }
         }
         // Sundays: the good dragon flies a slow loop over the forest by day and rests on the hills at night.
         if (ForestExtra.DRAGON_FLYING in x) sprites[Sprite.A_DRAGON]?.let { img ->
-            val p = if (animate) dragonFlying(t) else Offset(150f, 170f)
+            val p = dragonFlying(t, animate)
             drawSprite(img, Sprite.A_DRAGON, p.x, p.y, 92f)
         }
         if (ForestExtra.DRAGON_RESTING in x) sprites[Sprite.A_DRAGON]?.let { img ->
             val breath = if (animate) 1f + .014f * sin(t * TAU / 4.2f) else 1f
             scale(1f, breath, Offset(300f, 236f)) { drawSprite(img, Sprite.A_DRAGON, 300f, 236f, 70f, flip = true) }
         }
-        if (ForestExtra.GRASS in x) for (i in 0..3) drawPath(SceneArtwork.frontTufts[i], SceneArtwork.tuftColors[i], style = SceneArtwork.tuftStroke)
-        if (ForestExtra.WILDFLOWERS in x) for (i in 0..3) drawPath(SceneArtwork.flowers[i], SceneArtwork.flowerColors[i])
         if (ForestExtra.BUTTERFLIES in x) {
             val a = SceneArtwork.monarch.at(if (animate) t / 9f else .2f)
             drawButterfly(0, a.x, a.y, 15f, t, 0f, animate)
@@ -621,31 +662,47 @@ internal class SkyLook(now: ForestNow) {
         }
         if (ForestExtra.AUTUMN_LEAVES in x) {
             fallingLeaves(SceneArtwork.autumnLeaves, t, animate)
-            drawRect(Color(0xFFF6B25C), Offset(0f, top), Size(W, H - top), alpha = .08f)
+            wide { drawRect(Color(0xFFF6B25C), Offset(0f, top), Size(W, H - top), alpha = .08f) }
         }
         if (ForestExtra.SPRING_PETALS in x) fallingLeaves(SceneArtwork.petals, t, animate)
-        if (ForestExtra.WINTER_MIST in x) drawRect(SceneArtwork.winterMist, Offset(0f, HORIZON - 52), Size(W, 114f))
+        if (ForestExtra.WINTER_MIST in x) wide { drawRect(SceneArtwork.winterMist, Offset(0f, HORIZON - 52), Size(W, 114f)) }
         lightRain?.let { d ->
-            rain(d, heavy = false, t, top, animate)
+            wide { rain(d, heavy = false, t, top, animate) }
             sprites[Sprite.O_PUDDLE]?.let { drawSprite(it, Sprite.O_PUDDLE, 80f, 604f, 60f) }
         }
         if (ForestExtra.BIRDS in x) birds(t, animate)
-        if (ForestExtra.HEAVY_RAIN in x) rain(SceneArtwork.heavyRain, heavy = true, t, top, animate)
+        if (ForestExtra.HEAVY_RAIN in x) wide { rain(SceneArtwork.heavyRain, heavy = true, t, top, animate) }
         if (ForestExtra.DRY_LEAVES in x) fallingLeaves(SceneArtwork.dryLeaves, t, animate)
         // Night darkens the land; fireflies glow over it. Dawn and dusk tint everything.
         when {
             night -> {
-                drawRect(SceneArtwork.night, Offset(0f, 185f), Size(W, H - 185f))
+                wide { drawRect(SceneArtwork.night, Offset(0f, 185f), Size(W, H - 185f)) }
                 if (ForestExtra.FIREFLIES in x) fireflies(t, animate)
             }
-            time == ForestTime.DUSK -> drawRect(Color(0xFFF08A5D), Offset(0f, top), Size(W, H - top), alpha = .12f)
-            time == ForestTime.DAWN -> drawRect(Color(0xFFFFD2A0), Offset(0f, top), Size(W, H - top), alpha = .1f)
+            time == ForestTime.DUSK -> wide { drawRect(Color(0xFFF08A5D), Offset(0f, top), Size(W, H - top), alpha = .12f) }
+            time == ForestTime.DAWN -> wide { drawRect(Color(0xFFFFD2A0), Offset(0f, top), Size(W, H - top), alpha = .1f) }
         }
         // The lightning lights up the land too (the sky's own flash is behind the hills).
         if (ForestExtra.LIGHTNING in x && animate) {
             val fl = sceneKeyed(SceneArtwork.FLASH, sceneFrac((t + 1.5f) / 4.5f)) * .45f
-            if (fl > 0f) drawRect(SceneArtwork.landFlash, Offset(0f, 200f), Size(W, H - 200f), alpha = fl)
+            if (fl > 0f) wide { drawRect(SceneArtwork.landFlash, Offset(0f, 200f), Size(W, H - 200f), alpha = fl) }
         }
+    }
+
+    /** The front's still part: desert haze, the rainbow with its puddle and shoots, grass and wildflowers. */
+    private fun DrawScope.drawFrontStill(puddle: ImageBitmap?, shoots: ImageBitmap?) {
+        val x = extras
+        if (ForestExtra.DESERT_HAZE in x) drawRect(SceneArtwork.haze, Offset(0f, HORIZON - 30), Size(W, 112f))
+        // The rainbow sits in the sky, behind the dragon.
+        if (ForestExtra.RAINBOW in x) {
+            drawIntoCanvas { it.saveLayer(Rect(-30f, 90f, 390f, 350f), SceneArtwork.rainbowPaint) }
+            for (i in 0..5) drawArc(SceneArtwork.rainbow[i], 180f, 180f, false, Offset(-20f, 100f + 7f * i), Size(400f, 400f), style = SceneArtwork.rainbowStroke)
+            drawIntoCanvas { it.restore() }
+            puddle?.let { drawSprite(it, Sprite.O_PUDDLE, 262f, 604f, 70f) }
+            shoots?.let { drawSprite(it, Sprite.O_SHOOTS, 120f, 596f, 30f) }
+        }
+        if (ForestExtra.GRASS in x) for (i in 0..3) drawPath(SceneArtwork.frontTufts[i], SceneArtwork.tuftColors[i], style = SceneArtwork.tuftStroke)
+        if (ForestExtra.WILDFLOWERS in x) for (i in 0..3) drawPath(SceneArtwork.flowers[i], SceneArtwork.flowerColors[i])
     }
 
     private fun DrawScope.rain(d: FloatArray, heavy: Boolean, t: Float, top: Float, animate: Boolean) {
@@ -673,7 +730,7 @@ internal class SkyLook(now: ForestNow) {
             val ox = if (f < .5f) 80f * f else 40f + 80f * (f - .5f)
             val oy = if (f < .5f) -12f * f else -6f + 12f * (f - .5f)
             val x0 = b[i * 4] + ox
-            val y0 = b[i * 4 + 1] + oy
+            val y0 = skyY(b[i * 4 + 1]) + oy
             val lift = 3f * s * (if (animate) .55f + .45f * sin(t * 6f + i * 2f) else 1f)
             val p = scratch
             p.reset()

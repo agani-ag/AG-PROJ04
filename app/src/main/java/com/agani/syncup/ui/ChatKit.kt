@@ -215,10 +215,12 @@ fun ChatBubble(
     media: @Composable (fg: Color) -> Unit = {},
     /** A photo/GIF/video message: the bubble takes this colour (from the picture), with white or black words on it. */
     tint: Color? = null,
+    /** The words wrap at this width (a card's own), so the bubble isn't wider than the card above them. */
+    wordsMax: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
 ) {
     SwipeToReply(enabled = onSwipeReply != null && state != SendState.SENDING && state != SendState.FAILED, onReply = { onSwipeReply?.invoke() }) {
         BubbleBody(text, mine, time, firstOfRun, lastOfRun, state, by, onRetry, edited, onLongPress, modifier, quote, reactions, onReactions,
-            highlight, marked, onLink, below, media, tint, note)
+            highlight, marked, onLink, below, media, tint, note, wordsMax)
     }
 }
 
@@ -229,6 +231,7 @@ private fun BubbleBody(
     quote: (@Composable (fg: Color) -> Unit)?, reactions: List<ReactionChip>, onReactions: () -> Unit,
     highlight: Boolean, marked: String?, onLink: ((String) -> Unit)?,
     below: @Composable (fg: Color) -> Unit, media: @Composable (fg: Color) -> Unit, tint: Color? = null, note: String? = null,
+    wordsMax: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
 ) {
     val cs = MaterialTheme.colorScheme
     val tintFg = tint?.let { if (it.luminance() > .55f) Color(0xFF111111) else Color.White }
@@ -278,7 +281,7 @@ private fun BubbleBody(
                 quote?.invoke(fg)
                 media(fg)
                 if (text.isNotBlank()) {
-                    Box(Modifier.padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 6.dp)) {
+                    Box(Modifier.widthIn(max = wordsMax).padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 6.dp)) {
                         TextWithMeta(text, fg, marked, onLink, linkColor = tintFg ?: if (mine) cs.onPrimary else cs.primary) { Meta(stamp, state, meta, Modifier) }
                     }
                     below(fg)

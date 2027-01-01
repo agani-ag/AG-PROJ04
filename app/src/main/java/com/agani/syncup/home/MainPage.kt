@@ -1002,6 +1002,7 @@ private fun nowRows(): List<NowRow> {
             ),
         )
     }
+    com.agani.syncup.p2p.p2pStatus()?.let { rows.add(NowRow(HomeTool.SHARE, Icons.Rounded.SwapHoriz, "Connected to ${com.agani.syncup.p2p.P2p.session?.peer?.name}", it, ToolTint.BLUE)) }
     if (Sleep.soundsOn) rows.add(NowRow(HomeTool.SLEEP, Icons.Rounded.Bedtime, "Sleep sounds", "Playing", ToolTint.INDIGO))
     if (com.agani.syncup.sensors.Torch.on) rows.add(NowRow(HomeTool.SENSORS, Icons.Rounded.FlashlightOn, "Flashlight", "On", ToolTint.SKY))
     return rows
@@ -1108,11 +1109,11 @@ private fun mainTools(radioAvailable: Boolean, cloudinary: Boolean = false): Lis
             status = com.agani.syncup.devices.MyDevices.online.size.takeIf { it > 0 }?.let { "$it device${if (it == 1) "" else "s"} open" }) else null,
     ) + listOf(
         ToolDef(HomeTool.RADIO, Icons.Rounded.Radio, "Radio", "Radio", ToolTint.ORANGE, "Media",
-            if (radioAvailable) "Parties nearby & live stations" else "Parties nearby", "party stations live fm",
+            if (radioAvailable) "Parties & live stations" else "Parties with friends", "party stations live fm",
             running = radioOn, status = com.agani.syncup.party.partyStatus()),
         ToolDef(HomeTool.SHARE, Icons.Rounded.SwapHoriz, "Share", "SyncUp Share", ToolTint.BLUE, "Nearby", "Send files & text to a nearby phone or your group", "send files transfer text nearby group photos",
             // No Group tile any more (user, 2 Dec 2026): a group's files and photos are in Share.
-            running = QuickShare.busy || (g.active && (g.mode == com.agani.syncup.group.GroupMode.SHARE || g.mode == com.agani.syncup.group.GroupMode.PHOTOS))),
+            running = QuickShare.busy || com.agani.syncup.p2p.P2p.on || (g.active && (g.mode == com.agani.syncup.group.GroupMode.SHARE || g.mode == com.agani.syncup.group.GroupMode.PHOTOS))),
         ToolDef(HomeTool.WALKIE, Icons.Rounded.RecordVoiceOver, "Walkie", "Walkie Talkie", ToolTint.GREEN, "Nearby", "Talk to friends nearby", "talk voice push",
             running = Walkie.active, status = com.agani.syncup.walkie.walkieStatus()),
     ) + listOfNotNull(
@@ -1612,7 +1613,7 @@ private fun SearchScreen(
 /** What a SYNC code turned out to be: [kind] is a QR link kind (Qr.PESU / DROP / DECIDE), or null — not found. */
 private class CodeHit(val code: String, val kind: String?, val title: String, val sub: String?)
 
-/** Look a SYNC code up: 8 letters is a Talk ID; 6 is a Share file (asked of the server) or a Decide room (someone in it). */
+/** Look a SYNC code up: 8 letters is a Talk ID; 6 is a Share file (asked of the server), a Decide room (someone in it) or a SyncUp Group. */
 private suspend fun findCode(context: android.content.Context, code: String): CodeHit {
     val shown = com.agani.syncup.qr.Qr.syncShown(code)
     if (code.length == 8) {
@@ -1630,7 +1631,9 @@ private suspend fun findCode(context: android.content.Context, code: String): Co
     }
     val inRoom = com.agani.syncup.live.Live.who("room:decide-$code")?.isNotEmpty() == true
     if (inRoom) return CodeHit(code, com.agani.syncup.qr.Qr.DECIDE, "Join the Decide room $shown", "Decide together")
-    return CodeHit(code, null, "Nothing found for $shown", "Check the code — a shared file lasts a day, a room while someone's in it.")
+    if (com.agani.syncup.group.NetLink.exists(code)) return CodeHit(code, com.agani.syncup.qr.Qr.GROUP, "Join the group $shown", "SyncUp Group · the host lets you in")
+    if (com.agani.syncup.p2p.P2p.waiting(code)) return CodeHit(code, com.agani.syncup.qr.Qr.P2P, "Connect to $shown", "SyncUp Share · files straight between the two")
+    return CodeHit(code, null, "Nothing found for $shown", "Check the code — a shared file lasts a day, a room or a group while someone's in it.")
 }
 
 @Composable

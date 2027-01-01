@@ -142,6 +142,8 @@ fun PartyTab() {
     val musicPlayer = LocalPlayer.current
     var naming by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    // Started for people anywhere: the code and QR come up once the songs are picked.
+    var inviteAfter by remember { mutableStateOf(false) }
     var waitingForRadios by remember { mutableStateOf<(() -> Unit)?>(null) }
     var afterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
     var permissionNote by remember { mutableStateOf(false) }
@@ -203,7 +205,7 @@ fun PartyTab() {
         else -> PartyHome(
             canBrowse = canBrowse,
             permissionNote = permissionNote,
-            onStart = { ready { naming = true } },
+            onStart = { naming = true },
             onLook = { ready { browsing = true; GroupLink.startBrowsing() } },
             onJoin = { room ->
                 ready {
@@ -224,23 +226,29 @@ fun PartyTab() {
 
     if (naming) {
         var name by remember { mutableStateOf("${QuickShare.myName}'s Party") }
+        var far by remember { mutableStateOf(com.agani.syncup.group.WhereStore.far(context)) }
         AlertDialog(
             containerColor = MaterialTheme.colorScheme.dialogSurface,
             onDismissRequest = { naming = false },
             title = { Text("Start a party") },
             text = {
                 Column {
-                    Text("Phones nearby see this name.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Everyone who joins sees this name.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(value = name, onValueChange = { name = it.take(30) }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+                    com.agani.syncup.group.WherePick(far, { far = it }, Modifier.padding(top = 14.dp))
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     naming = false
-                    musicPlayer?.stop()
-                    Party.startHosting(name)
-                    picking = true
+                    val start = {
+                        musicPlayer?.stop()
+                        Party.startHosting(name, far)
+                        inviteAfter = far
+                        picking = true
+                    }
+                    if (far) start() else ready(start)
                 }) { Text("Start") }
             },
             dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
@@ -261,9 +269,15 @@ fun PartyTab() {
     if (picking) {
         SongPicker(
             multiple = Party.role == PartyRole.HOST,
-            onDismiss = { picking = false },
+            onDismiss = {
+                picking = false
+                if (inviteAfter) GroupLink.inviteWanted = true
+                inviteAfter = false
+            },
             onPicked = { songs ->
                 picking = false
+                if (inviteAfter) GroupLink.inviteWanted = true
+                inviteAfter = false
                 if (Party.role == PartyRole.HOST) Party.addSongs(songs) else songs.firstOrNull()?.let(Party::requestAdd)
             },
         )
@@ -304,7 +318,7 @@ private fun PartyHome(
         item(key = "actions") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 ActionCard(Icons.Rounded.MusicNote, "Start a party", "Play your songs on everyone's phone", PartyTint, Modifier.weight(1f), onStart)
-                ActionCard(Icons.AutoMirrored.Rounded.Login, "Join a party", "Listen with friends nearby", ToolTint.BLUE, Modifier.weight(1f), onLook)
+                ActionCard(Icons.AutoMirrored.Rounded.Login, "Join a party", "Listen on a friend's party", ToolTint.BLUE, Modifier.weight(1f), onLook)
             }
         }
         if (permissionNote) {
@@ -335,10 +349,11 @@ private fun PartyHome(
         } else {
             item(key = "rooms") { GroupRoomsCard(GroupLink.rooms) { onJoin(it) } }
         }
+        item(key = "code") { com.agani.syncup.group.JoinByCodeCard(Modifier.padding(top = 12.dp)) }
         item(key = "about") {
             NoteBox(
                 Icons.Rounded.WifiTethering,
-                "Every phone plays the same moment — a room of phones sounds like one speaker. No internet needed. " +
+                "Every phone plays the same moment — a room of phones sounds like one speaker. Nearby needs no internet; people anywhere join with a code. " +
                     "Up to 8 phones in a group — the host can switch everyone to a video, Walkie talkie or sharing files.",
                 Modifier.padding(top = 14.dp),
             )

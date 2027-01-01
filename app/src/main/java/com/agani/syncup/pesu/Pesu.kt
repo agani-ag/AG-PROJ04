@@ -8,8 +8,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.agani.syncup.chat.ChatConversation
 import com.agani.syncup.cloud.CloudException
 import com.agani.syncup.cloud.CloudHttp
@@ -73,8 +71,10 @@ object Pesu {
         private set
     /** Opened from a search result: ("chat:<id>" | "group:<id>", the message to go to). */
     var pendingJump: Pair<String, Long>? = null
-    /** A Pesu ID from a QR / link (syncup://pesu/…): Pesu opens "New chat" with it. */
+    /** A Talk ID from a QR / link (syncup://pesu/…): the chat I have with them opens, else "New chat" with it. */
     var pendingCode by mutableStateOf<String?>(null)
+    /** …someone I have no chat with yet: the chat list opens "New chat", filled in. */
+    var newChatWith by mutableStateOf<String?>(null)
 
     /** Talk → Linked devices is open (its icon, or the "Not you?" notification after a browser was linked). */
     var showLinked by mutableStateOf(false)
@@ -114,12 +114,7 @@ object Pesu {
 
     private fun secure(context: Context): SharedPreferences? {
         secure?.let { return it }
-        return runCatching {
-            val app = context.applicationContext
-            val master = MasterKey.Builder(app).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-            EncryptedSharedPreferences.create(app, FILE, master, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-        }.getOrNull()?.also { secure = it }
+        return runCatching { com.agani.syncup.data.SecurePrefs.get(context, FILE) }.getOrNull()?.also { secure = it }
     }
 
     private fun key(context: Context): String? = secure(context)?.getString(KEY, null)
@@ -385,6 +380,10 @@ object Pesu {
      * The Talk tile's unread count, fetched as SyncUp comes to the front, Live connects or the config arrives
      * (user, 3 Dec 2026: "the Talk menu should always be live" — not only after opening Talk once).
      */
+    /** Somebody could be calling me on Talk: there's a Talk ID here, and calls aren't switched off. */
+    internal fun mayRing(context: Context): Boolean =
+        enabled && me?.calls != false && context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("has_id", false)
+
     fun refreshCount(context: Context) {
         val app = context.applicationContext
         if (!enabled) return
@@ -444,12 +443,13 @@ object Pesu {
     }.getOrElse { it.message }
 
     suspend fun save(context: Context, name: String? = null, requestsFirst: Boolean? = null, findable: Boolean? = null,
-                     batteryShare: String? = null): String? = runCatching {
+                     batteryShare: String? = null, callsFrom: String? = null): String? = runCatching {
         val body = JsonObject().apply {
             name?.let { addProperty("name", it.trim()) }
             requestsFirst?.let { addProperty("requests_first", it) }
             findable?.let { addProperty("findable", it) }
             batteryShare?.let { addProperty("battery_share", it) }
+            callsFrom?.let { addProperty("calls_from", it) }
         }
         took(context, call(context) { a, k -> ApiClient.service.pesuSave(a, k, body) }.me)
         null
@@ -570,7 +570,7 @@ object Pesu {
 
     fun preview(m: PesuMessageDto?): String = when {
         m == null -> "New chat"
-        m.text.isNotBlank() -> m.text.take(120)
+        m.text.isNotBlank() -> com.agani.syncup.calls.CallLine.line(BatteryMessage.line(m.text, m.mine), m.mine).take(120)
         m.media?.gif == true -> "GIF"
         m.media?.kind == "video" -> "🎬 Video"
         m.media?.kind == "audio" -> "🎤 Voice note"
@@ -698,7 +698,7 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
             val after = fetchedUpto.takeIf { it > 0 }
             Pesu.call(context) { a, k -> ApiClient.service.pesuThread(a, k, chatId, after = after) }
         }.onSuccess { d ->
-            d.chat?.let { c -> chat = c.copy(peerRead = maxOf(c.peerRead, chat?.peerRead ?: 0)) }
+            d.chat?.let { c -> chat = c.copy(peerRead = maxOf(c.peerRead, chat?.peerRead ?: 0), call = c.call ?: chat?.call) }
             if (!loaded) hasMore = d.hasMore
             add(d.messages)
             d.messages.maxOfOrNull { it.id }?.let { fetchedUpto = maxOf(fetchedUpto, it) }
@@ -769,7 +769,7 @@ class PesuThread(private val context: Context, val chatId: Long, start: PesuChat
     private suspend fun post(body: JsonObject): String? = runCatching {
         val r = Pesu.call(context) { a, k -> ApiClient.service.pesuSend(a, k, chatId, body) }
         r.message?.let { add(listOf(it)) }
-        r.chat?.let { c -> chat = c.copy(peerRead = maxOf(c.peerRead, chat?.peerRead ?: 0)) }
+        r.chat?.let { c -> chat = c.copy(peerRead = maxOf(c.peerRead, chat?.peerRead ?: 0), call = c.call ?: chat?.call) }
         null
     }.getOrElse { it.message ?: "Couldn't send it." }
 

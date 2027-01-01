@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +50,8 @@ private const val BATTERY_FRESH_MS = 2 * 60 * 60_000L
 internal fun PesuBatteryDto?.shown(): PesuBatteryDto? =
     this?.takeIf { !it.hint && it.level != null && System.currentTimeMillis() - it.atMs < BATTERY_FRESH_MS }
 
+/** Their last known battery when it's too old to trust: shown greyed, with its age (user, 1 Jan 2027). */
+internal fun PesuBatteryDto?.old(): PesuBatteryDto? = this?.takeIf { !it.hint && it.level != null && it.atMs > 0 && it.shown() == null }
 
 /** Green above 30 %, amber from 30 down, red from 15 down. */
 internal fun batteryColour(level: Int): Color = when {
@@ -57,24 +60,27 @@ internal fun batteryColour(level: Int): Color = when {
     else -> Color(0xFF16A34A)
 }
 
-private fun agoText(ms: Long): String {
+internal fun batteryAgo(ms: Long): String {
     val min = ((System.currentTimeMillis() - ms) / 60_000).coerceAtLeast(0)
     return when {
         min < 1 -> "just now"
         min < 60 -> "$min min ago"
-        else -> "${min / 60} h ${min % 60} min ago"
+        min < 24 * 60 -> "${min / 60} h ${min % 60} min ago"
+        min < 48 * 60 -> "1 day ago"
+        else -> "${min / (24 * 60)} days ago"
     }
 }
 
 /**
  * A battery drawn to its level: the outline, filled from the left in green / amber / red, and a bolt while charging.
- * [width] is the whole icon's width (the nub included); it's about half as tall.
+ * [width] is the whole icon's width (the nub included); it's about half as tall. [off]: no fresh level — all grey and
+ * crossed out, filled to the last known one (0 = not known).
  */
 @Composable
-internal fun BatteryGlyph(level: Int, charging: Boolean, modifier: Modifier = Modifier, width: Dp = 24.dp) {
+internal fun BatteryGlyph(level: Int, charging: Boolean, modifier: Modifier = Modifier, width: Dp = 24.dp, off: Boolean = false) {
     val cs = MaterialTheme.colorScheme
-    val fill = batteryColour(level)
-    val outline = cs.onSurfaceVariant
+    val outline = cs.onSurfaceVariant.copy(alpha = if (off) 0.55f else 1f)
+    val fill = if (off) outline.copy(alpha = 0.35f) else batteryColour(level)
     val bolt = cs.onSurface
     val edge = cs.surface
     Canvas(modifier.size(width, width * 0.54f)) {
@@ -94,7 +100,12 @@ internal fun BatteryGlyph(level: Int, charging: Boolean, modifier: Modifier = Mo
         val inH = bodyH - stroke - 2 * gap
         val w = inW * level.coerceIn(0, 100) / 100f
         if (w > 0f) drawRoundRect(fill, Offset(inL, inT), Size(w.coerceAtLeast(1.5f * u), inH), CornerRadius(1.5f * u))
-        if (charging) {
+        if (off) {
+            val from = Offset(left + bodyW * 0.16f, size.height * 0.98f)
+            val to = Offset(left + bodyW * 0.84f, size.height * 0.02f)
+            drawLine(edge, from, to, 4.2f * u, StrokeCap.Round)
+            drawLine(cs.onSurfaceVariant, from, to, 1.6f * u, StrokeCap.Round)
+        } else if (charging) {
             val cx = left + bodyW / 2
             val cy = top + bodyH / 2
             val h = bodyH * 0.95f
@@ -114,13 +125,14 @@ internal fun BatteryGlyph(level: Int, charging: Boolean, modifier: Modifier = Mo
     }
 }
 
-/** The person's info page (tap the name in a chat's header): who they are, when they were last on Talk, their battery. */
+/** The person's info page (tap the name in a chat's header): who they are, when they were last on Talk, their battery
+ * (always a card: with no fresh level it's greyed and says so — user, 1 Jan 2027). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PersonInfoSheet(peer: PesuPersonDto, battery: PesuBatteryDto?, status: String?, onDismiss: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(peer, 80)
             Text(peer.label, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
@@ -128,14 +140,20 @@ internal fun PersonInfoSheet(peer: PesuPersonDto, battery: PesuBatteryDto?, stat
             status?.let { Text(it, fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp)) }
             Spacer(Modifier.height(18.dp))
             val b = battery.shown()
-            if (b != null) Card {
-                val level = b.level ?: 0
+            val old = battery.old()
+            val level = (b ?: old)?.level
+            Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    BatteryGlyph(level, b.charging, width = 38.dp)
+                    BatteryGlyph(level ?: 0, b?.charging == true, width = 38.dp, off = b == null)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("$level%", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = batteryColour(level))
-                        Text((if (b.charging) "Charging" else "Not charging") + " · updated " + agoText(b.atMs), fontSize = 13.sp, color = cs.onSurfaceVariant)
+                        Text(if (level != null) "$level%" else "No battery status", fontSize = if (level != null) 26.sp else 17.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (b != null) batteryColour(b.level ?: 0) else cs.onSurfaceVariant)
+                        Text(when {
+                            b != null -> (if (b.charging) "Charging" else "Not charging") + " · updated " + batteryAgo(b.atMs)
+                            old != null -> "Old battery status · last updated " + batteryAgo(old.atMs)
+                            else -> "${peer.label}'s phone hasn't sent one lately."
+                        }, fontSize = 13.sp, color = cs.onSurfaceVariant)
                     }
                 }
             }

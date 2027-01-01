@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.agani.syncup.ui.theme.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -35,8 +36,8 @@ import com.agani.syncup.ui.theme.dialogSurface
 import com.agani.syncup.walkie.Walkie
 
 /**
- * Start a Radio → Party from somewhere else (the Music player): Nearby permission, Bluetooth / Wi-Fi
- * on, a party name, then this phone hosts [songs] — the first from `fromMs` — and [onStarted] goes to
+ * Start a Radio → Party from somewhere else (the Music player): a party name and who it's for (phones nearby need the
+ * Nearby permission and Bluetooth / Wi-Fi on), then this phone hosts [songs] — the first from `fromMs` — and [onStarted] goes to
  * the host screen. Returns the "start" function; its dialogs show where this is called.
  */
 @Composable
@@ -49,13 +50,20 @@ fun rememberPartyStarter(onStarted: () -> Unit): (songs: List<Song>, fromMs: Lon
     var naming by remember { mutableStateOf(false) }
     var waitingForRadios by remember { mutableStateOf(false) }
 
+    // What starting needs for phones nearby: the permission, then Bluetooth / Wi-Fi on. For people anywhere: neither.
+    var begin by remember { mutableStateOf<(() -> Unit)?>(null) }
+
     fun afterPermissions() {
-        if (Radios.missing(context).isEmpty()) naming = true else waitingForRadios = true
+        if (Radios.missing(context).isEmpty()) {
+            begin?.invoke()
+            begin = null
+        } else waitingForRadios = true
     }
 
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (QuickShare.missingPermissions(receiving = false).isEmpty()) afterPermissions() else {
             pending = null
+            begin = null
             Toast.makeText(context, "Party needs the Nearby devices permission to find other phones.", Toast.LENGTH_LONG).show()
         }
     }
@@ -63,6 +71,7 @@ fun rememberPartyStarter(onStarted: () -> Unit): (songs: List<Song>, fromMs: Lon
     if (naming) {
         val (songs, from) = pending ?: (emptyList<Song>() to 0L)
         var name by remember { mutableStateOf("${QuickShare.myName.ifBlank { "My" }}'s Party") }
+        var far by remember { mutableStateOf(com.agani.syncup.group.WhereStore.far(context)) }
         AlertDialog(
             onDismissRequest = { naming = false; pending = null },
             title = { Text("Start a party") },
@@ -70,25 +79,38 @@ fun rememberPartyStarter(onStarted: () -> Unit): (songs: List<Song>, fromMs: Lon
                 Column {
                     val first = songs.firstOrNull()?.title.orEmpty()
                     Text(
-                        if (songs.size <= 1) "“$first” plays on every phone that joins. Phones nearby see this name."
-                        else "“$first” and ${songs.size - 1} more songs play on every phone that joins. Phones nearby see this name.",
+                        if (songs.size <= 1) "“$first” plays on every phone that joins. Everyone sees this name."
+                        else "“$first” and ${songs.size - 1} more songs play on every phone that joins. Everyone sees this name.",
                         fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(value = name, onValueChange = { name = it.take(30) }, singleLine = true, label = { Text("Party name") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+                    com.agani.syncup.group.WherePick(far, { far = it }, Modifier.padding(top = 14.dp))
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     naming = false
                     pending = null
-                    // "Play at a party": the song kept playing while this was open — carry on from where it is now.
-                    val at = if (from > 0 && musicPlayer?.songId == songs.firstOrNull()?.id) musicPlayer?.position ?: from else from
-                    musicPlayer?.stop()
-                    Party.startHosting(name)
-                    Party.addSongs(songs)
-                    if (at > 0) Party.seekTo(at)
-                    started()
+                    begin = {
+                        // "Play at a party": the song kept playing while this was open — carry on from where it is now.
+                        val at = if (from > 0 && musicPlayer?.songId == songs.firstOrNull()?.id) musicPlayer?.position ?: from else from
+                        musicPlayer?.stop()
+                        Party.startHosting(name, far)
+                        Party.addSongs(songs)
+                        if (at > 0) Party.seekTo(at)
+                        if (far) GroupLink.inviteWanted = true
+                        started()
+                    }
+                    val missing = QuickShare.missingPermissions(receiving = false)
+                    when {
+                        far -> {
+                            begin?.invoke()
+                            begin = null
+                        }
+                        missing.isEmpty() -> afterPermissions()
+                        else -> permissions.launch(missing.toTypedArray())
+                    }
                 }) { Text("Start") }
             },
             dismissButton = { TextButton(onClick = { naming = false; pending = null }) { Text("Cancel") } },
@@ -98,8 +120,12 @@ fun rememberPartyStarter(onStarted: () -> Unit): (songs: List<Song>, fromMs: Lon
     if (waitingForRadios) {
         RadiosDialog(
             receiving = false,
-            onReady = { waitingForRadios = false; naming = true },
-            onCancel = { waitingForRadios = false; pending = null },
+            onReady = {
+                waitingForRadios = false
+                begin?.invoke()
+                begin = null
+            },
+            onCancel = { waitingForRadios = false; begin = null },
         )
     }
 
@@ -124,8 +150,7 @@ fun rememberPartyStarter(onStarted: () -> Unit): (songs: List<Song>, fromMs: Lon
                 started()
             } else {
                 pending = songs to fromMs
-                val missing = QuickShare.missingPermissions(receiving = false)
-                if (missing.isEmpty()) afterPermissions() else permissions.launch(missing.toTypedArray())
+                naming = true
             }
         }
     }

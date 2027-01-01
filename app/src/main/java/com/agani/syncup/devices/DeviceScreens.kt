@@ -304,21 +304,24 @@ fun LiveBannerCard(onOpenUrl: (String) -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-/** Share → Over the internet → Receive with a code. */
+/** A file left with a code, opened from its QR or link (typed in SyncUp Share → Phone or computer, it comes by itself: P2p.join). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReceiveCodeSheet(onDismiss: () -> Unit, initial: String = "") {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var code by rememberSaveable { mutableStateOf(initial) }
+    var code by rememberSaveable { mutableStateOf(com.agani.syncup.qr.Qr.codeOf(initial).take(6)) }
     var found by remember { mutableStateOf<DropDto?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun find() {
         busy = true
         scope.launch {
-            Drops.fetch(context, code).onSuccess { found = it }.onFailure { error = it.message }
+            Drops.fetch(context, code).onSuccess { found = it }.onFailure {
+                // No file put up with it: a computer (or phone) waiting with this code right now?
+                if (com.agani.syncup.p2p.P2p.waiting(code)) { onDismiss(); com.agani.syncup.p2p.P2p.pendingCode = code } else error = it.message
+            }
             busy = false
         }
     }
@@ -327,10 +330,8 @@ fun ReceiveCodeSheet(onDismiss: () -> Unit, initial: String = "") {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp).imePadding()) {
             Text("Receive with a code", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                code, { code = it.uppercase().filter { c -> c.isLetterOrDigit() || c == '-' }.take(14); error = null; found = null },
-                label = { Text("The code") }, placeholder = { Text("ABC-DEF") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            com.agani.syncup.ui.CodeInput(
+                code, { code = it; error = null; found = null }, 6, Modifier.padding(top = 14.dp), onDone = { if (!busy) find() },
             )
             val f = found
             if (f != null) {
@@ -353,7 +354,7 @@ fun ReceiveCodeSheet(onDismiss: () -> Unit, initial: String = "") {
                     }, onError = { error = it })
                 }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Scan QR") }
                 Button(
-                    enabled = code.count { it.isLetterOrDigit() } == 6 && !busy, onClick = ::find,
+                    enabled = code.length == 6 && !busy, onClick = ::find,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Find the file") }
             }
@@ -372,15 +373,14 @@ fun CodeMadeDialog(drop: DropDto, onDismiss: () -> Unit) {
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 com.agani.syncup.qr.QrImage(com.agani.syncup.qr.Qr.link(com.agani.syncup.qr.Qr.DROP, drop.code), size = 200.dp)
-                Text(com.agani.syncup.qr.Qr.syncShown(drop.code), fontSize = 34.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 10.dp))
-                Text("${drop.name} · works for a day. The other person opens SyncUp Share → Receive with a code.",
+                com.agani.syncup.ui.CodeShown(drop.code, Modifier.padding(top = 12.dp))
+                Text("${drop.name} · works for a day. The other person types it in SyncUp's search, or in SyncUp Share → Phone or computer.",
                     fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val text = "Get my file in SyncUp: type ${com.agani.syncup.qr.Qr.syncShown(drop.code)} in SyncUp's search (or Share → Over the internet → Receive with a code)"
+                val text = "Get my file in SyncUp: type ${com.agani.syncup.qr.Qr.syncShown(drop.code)} in SyncUp's search (or SyncUp Share → Phone or computer)"
                 runCatching {
                     context.startActivity(android.content.Intent.createChooser(
                         android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text), "Share the code"))

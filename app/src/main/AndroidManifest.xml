@@ -61,6 +61,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Walkie Talkie: Talk from the lock screen / with the screen off (only while in a channel). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Talk calls (user, 1 Jan 2027): an incoming call opens over the lock screen; held to the ear, the screen goes
+         dark (proximity wake lock). Play asks for a full-screen declaration: "calls". -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -286,6 +290,27 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
             android:theme="@style/Theme.Player" />
 
+        <!-- Talk calls (calls/): the call screen, in a window of its own (also over the lock screen, and small while
+             something else is used); the service keeps a call and its microphone going behind other apps -->
+        <activity
+            android:name=".calls.CallActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.agani.syncup.call"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode"
+            android:theme="@style/Theme.AGHub.Call" />
+        <service
+            android:name=".calls.CallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <receiver
+            android:name=".calls.CallReceiver"
+            android:exported="false" />
         <!-- SyncUp Group (Music party, Watch together, Walkie talkie, Share files): keeps a group going in the background;
              the microphone joins only in Walkie talkie, while SyncUp is open -->
         <service
@@ -322,6 +347,12 @@
         <!-- Tools → SyncUp Share: keeps a phone-to-phone transfer running in the background -->
         <service
             android:name=".quickshare.QuickShareService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- SyncUp Share → Computer: keeps files going straight to or from a computer's browser in the background -->
+        <service
+            android:name=".p2p.P2pService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 

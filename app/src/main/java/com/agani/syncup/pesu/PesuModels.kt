@@ -19,6 +19,10 @@ data class PesuMeDto(
     @SerializedName("battery_share") val batteryShare: String = "",
     /** Locked chats (TalkLock): a Talk chat PIN is set. */
     @SerializedName("lock_pin") val lockPin: Boolean = false,
+    /** Talk calls are switched on (admin); an older server says nothing: no call buttons. */
+    val calls: Boolean = false,
+    /** Who can call me: "" everyone I chat with · "people" my People connections · "off" nobody. */
+    @SerializedName("calls_from") val callsFrom: String = "",
 )
 
 /**
@@ -164,6 +168,8 @@ data class PesuChatDto(
     @SerializedName("peer_battery") val peerBattery: PesuBatteryDto? = null,
     /** I locked it (TalkLock): out of the list until opened; its notifications say only "1 new message". */
     val locked: Boolean = false,
+    /** May I call them (only in a chat's own answer, not the list). */
+    val call: com.agani.syncup.calls.CanCallDto? = null,
 )
 
 data class PesuReactedDto(

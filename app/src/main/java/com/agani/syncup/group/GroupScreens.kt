@@ -38,6 +38,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
@@ -89,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.currentStateAsState
 import com.agani.syncup.downloads.Files
 import com.agani.syncup.music.CardDivider
 import com.agani.syncup.music.NoteBox
@@ -164,7 +169,8 @@ fun GroupBar(modifier: Modifier = Modifier) {
             GroupLink.phase == GroupPhase.RECONNECTING -> append(" · reconnecting…")
             !GroupLink.isHost && GroupLink.linkQuality == BandwidthInfo.Quality.LOW -> append(" · you're on slow Bluetooth")
             slow.isNotEmpty() -> append(" · ${slow.size} on slow Bluetooth")
-            n > 1 -> append(" · all on Wi-Fi")
+            // (How this phone is connected is the tag beside the name.)
+            GroupLink.isHost && GroupLink.farPeople.isNotEmpty() && n > 2 -> append(" · ${GroupLink.farPeople.size} over the internet")
         }
     }
     val cs = MaterialTheme.colorScheme
@@ -176,13 +182,23 @@ fun GroupBar(modifier: Modifier = Modifier) {
         Icon(Icons.Rounded.Groups, null, tint = GroupTint.icon, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(GroupLink.groupName, color = cs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    GroupLink.groupName, color = cs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                GroupLink.myWay?.let { WayChip(it, Modifier.padding(start = 8.dp)) }
+            }
             Text(line, color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (GroupLink.isHost) {
+            Box(
+                Modifier.padding(start = 6.dp).size(34.dp).clip(CircleShape).clickable(onClickLabel = "Invite people") { sheets.invite = true },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.PersonAdd, "Invite people", tint = GroupTint.icon, modifier = Modifier.size(20.dp)) }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 8.dp).height(34.dp).clip(RoundedCornerShape(50)).background(GroupTint.icon)
+                modifier = Modifier.padding(start = 6.dp).height(34.dp).clip(RoundedCornerShape(50)).background(GroupTint.icon)
                     .clickable(onClickLabel = "Switch the group") { sheets.switching = true }.padding(horizontal = 14.dp),
             ) {
                 Icon(Icons.Rounded.SwapHoriz, null, tint = GroupTint.onSolid, modifier = Modifier.size(16.dp))
@@ -197,6 +213,7 @@ fun GroupBar(modifier: Modifier = Modifier) {
 /** Which of the group's sheets are open: the people, Switch, and picking songs / a video for a switch. */
 class GroupSheetState {
     var people by mutableStateOf(false)
+    var invite by mutableStateOf(false)
     var switching by mutableStateOf(false)
     var songs by mutableStateOf(false)
     var video by mutableStateOf(false)
@@ -208,7 +225,14 @@ fun rememberGroupSheets(): GroupSheetState = remember { GroupSheetState() }
 /** The group's sheets (open them through [state]) — on the group bar, and the Watch Party player's chip. */
 @Composable
 fun GroupSheets(state: GroupSheetState) {
-    if (state.people) GroupPeopleSheet(onDismiss = { state.people = false }, onSwitch = { state.people = false; state.switching = true })
+    if (state.people) {
+        GroupPeopleSheet(
+            onDismiss = { state.people = false },
+            onSwitch = { state.people = false; state.switching = true },
+            onInvite = { state.people = false; state.invite = true },
+        )
+    }
+    if (state.invite && GroupLink.isHost) GroupInviteSheet(onDismiss = { state.invite = false })
     if (state.switching) {
         GroupSwitchSheet(
             onDismiss = { state.switching = false },
@@ -235,7 +259,7 @@ fun GroupSheets(state: GroupSheetState) {
 // ============================================================================ people
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GroupPeopleSheet(onDismiss: () -> Unit, onSwitch: () -> Unit) {
+fun GroupPeopleSheet(onDismiss: () -> Unit, onSwitch: () -> Unit, onInvite: () -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
     var confirmEnd by remember { mutableStateOf(false) }
     ModalBottomSheet(
@@ -264,19 +288,26 @@ fun GroupPeopleSheet(onDismiss: () -> Unit, onSwitch: () -> Unit) {
                             },
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
                         )
-                        if (!p.host) LinkChip(p.quality)
+                        // The host's own only matters when it's on mobile data (everyone's reached through it).
+                        if (!p.host) WayChip(GroupWay.of(p.quality, p.far, p.mobile), Modifier.padding(top = 3.dp))
+                        else if (p.mobile) WayChip(GroupWay.MOBILE, Modifier.padding(top = 3.dp))
                     }
                     if (GroupLink.isHost && !p.host) TextButton(onClick = { GroupLink.remove(p.name) }) { Text("Remove", color = cs.error) }
                 }
             }
             NoteBox(
-                Icons.Rounded.Groups, "New phones join with the code + Accept. They land in whatever the group is doing now.",
+                Icons.Rounded.Groups, "New phones join with the 4 digits + Accept. They land in whatever the group is doing now.",
                 Modifier.padding(top = 8.dp),
             )
             if (GroupLink.isHost) {
+                OutlinedButton(onClick = onInvite, modifier = Modifier.padding(top = 16.dp).fillMaxWidth().height(48.dp)) {
+                    Icon(Icons.Rounded.PersonAdd, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Invite from anywhere")
+                }
                 Button(
                     onClick = onSwitch, colors = tintButton(GroupTint),
-                    modifier = Modifier.padding(top = 16.dp).fillMaxWidth().height(48.dp),
+                    modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(48.dp),
                 ) {
                     Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -307,19 +338,21 @@ fun GroupPeopleSheet(onDismiss: () -> Unit, onSwitch: () -> Unit) {
 }
 
 @Composable
-private fun LinkChip(quality: Int) {
-    val (icon, text, tint) = when (quality) {
-        BandwidthInfo.Quality.LOW -> Triple(Icons.Rounded.Bluetooth, "Bluetooth · slow", ToolTint.AMBER)
-        BandwidthInfo.Quality.MEDIUM, BandwidthInfo.Quality.HIGH -> Triple(Icons.Rounded.Wifi, "Wi-Fi", ToolTint.GREEN)
-        else -> Triple(Icons.Rounded.Wifi, "Connecting…", ToolTint.SLATE)
+internal fun WayChip(way: GroupWay, modifier: Modifier = Modifier) {
+    val (icon, tint) = when (way) {
+        GroupWay.WIFI -> Icons.Rounded.Wifi to ToolTint.GREEN
+        GroupWay.BLUETOOTH -> Icons.Rounded.Bluetooth to ToolTint.AMBER
+        GroupWay.INTERNET -> Icons.Rounded.Language to ToolTint.BLUE
+        GroupWay.MOBILE -> Icons.Rounded.SignalCellularAlt to ToolTint.AMBER
+        GroupWay.CONNECTING -> Icons.Rounded.Sync to ToolTint.SLATE
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(top = 3.dp).clip(RoundedCornerShape(50)).background(tint.tile).padding(horizontal = 8.dp, vertical = 2.dp),
+        modifier = modifier.clip(RoundedCornerShape(50)).background(tint.tile).padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Icon(icon, null, tint = tint.icon, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(4.dp))
-        Text(text, color = tint.icon, fontSize = 11.5.sp)
+        Text(way.label, color = tint.icon, fontSize = 11.5.sp, maxLines = 1)
     }
 }
 
@@ -411,6 +444,12 @@ fun GroupSwitchSheet(onDismiss: () -> Unit, onPickSongs: () -> Unit, onPickVideo
                             Icons.Rounded.Bluetooth,
                             "${GroupLink.slowPeople.joinToString(", ")} ${if (GroupLink.slowPeople.size == 1) "is" else "are"} on a slow Bluetooth link — a video from this phone may stutter there. A video link works better.",
                             warn = true,
+                        )
+                    }
+                    if (GroupLink.farPeople.isNotEmpty()) {
+                        Note(
+                            Icons.Rounded.Language,
+                            "${GroupLink.farPeople.joinToString(", ")} ${if (GroupLink.farPeople.size == 1) "is" else "are"} in over the internet. A video from this phone uses mobile data on any phone that isn't on Wi-Fi. A video link doesn't use yours.",
                         )
                     }
                     BackRow { step = null }
@@ -644,7 +683,19 @@ fun GroupOverlays() {
             if (GroupLink.isHost && GroupLink.inGroup) sheets.switching = true
         }
     }
+    // Just started a group for people anywhere: its code and QR.
+    LaunchedEffect(GroupLink.inviteWanted) {
+        // (A video group's player is opening: it shows them itself.)
+        if (GroupLink.inviteWanted && GroupLink.mode != GroupMode.WATCH) {
+            GroupLink.inviteWanted = false
+            if (GroupLink.isHost && GroupLink.inGroup) sheets.invite = true
+        }
+    }
     GroupSheets(sheets)
+    // Only while this page is in front: a box that closes while the Watch Party player covers the page would leave the
+    // screen dimmed for good (seen on Android 10, 1 Jan 2027).
+    val life by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (!life.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
     GroupLink.ended?.let { message ->
         AlertDialog(
             onDismissRequest = { GroupLink.dismissEnded() },
@@ -654,7 +705,8 @@ fun GroupOverlays() {
             containerColor = cs.dialogSurface,
         )
     }
-    GroupLink.switched?.let { (from, to) ->
+    // (To a video: the player opens by itself, at once.)
+    GroupLink.switched?.takeIf { it.second != GroupMode.WATCH }?.let { (from, to) ->
         Dialog(onDismissRequest = {}) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -729,6 +781,7 @@ fun GroupModeScreen(
         Column(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
             ToolTopBar(if (GroupLink.inGroup) GroupLink.mode.label else "Group", onBack)
             when {
+                GroupLink.phase == GroupPhase.JOINING -> GroupJoiningView(GroupTint)
                 !GroupLink.inGroup -> GroupStart(onMusic, onWatch)
                 GroupLink.mode == GroupMode.WALKIE -> WalkieView()
                 GroupLink.mode == GroupMode.SHARE -> ShareView()
@@ -741,19 +794,21 @@ fun GroupModeScreen(
 }
 
 /**
- * Not in a group: what a group is, and the ways in — never a dead end (user, 14 Nov 2026). Starting and
- * joining happen where they always have (Radio → Party, Video player → Watch Party), which ask for the
- * Nearby permission and name the group.
+ * Not in a group: what a group is, and the ways in — never a dead end (user, 14 Nov 2026). Music and video start
+ * where they always have (Radio → Party, Video player → Watch Party); talk and files start here ([GroupStartDialog]),
+ * and a code from the host joins from anywhere.
  */
 @Composable
 private fun GroupStart(onMusic: () -> Unit, onWatch: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val tint = com.agani.syncup.home.ToolTint.INDIGO
+    var starting by remember { mutableStateOf<GroupMode?>(null) }
+    var joining by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(tint.tile).padding(18.dp)) {
-            Text("Do things together, nearby", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = tint.icon)
+            Text("Do things together", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = tint.icon)
             Text(
-                "Join up to 8 phones, no internet needed. Play music, watch, talk or share at the same time.",
+                "Up to 8 phones play music, watch, talk or share at the same time. Nearby needs no internet; anyone else joins from anywhere with a code.",
                 fontSize = 14.5.sp, lineHeight = 21.sp, color = cs.onSurface, modifier = Modifier.padding(top = 6.dp),
             )
         }
@@ -765,14 +820,22 @@ private fun GroupStart(onMusic: () -> Unit, onWatch: () -> Unit) {
             StartRow(Icons.Rounded.MusicNote, com.agani.syncup.home.ToolTint.PINK, "With music", "Your songs on every phone, in sync", onMusic)
             Box(Modifier.fillMaxWidth().height(1.dp).background(cs.outlineVariant))
             StartRow(Icons.Rounded.Theaters, com.agani.syncup.home.ToolTint.ROSE, "With a video", "Watch the same moment together", onWatch)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(cs.outlineVariant))
+            StartRow(Icons.Rounded.RecordVoiceOver, com.agani.syncup.home.ToolTint.GREEN, "To talk", "A walkie talkie for the group") { starting = GroupMode.WALKIE }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(cs.outlineVariant))
+            StartRow(Icons.Rounded.SwapHoriz, com.agani.syncup.home.ToolTint.BLUE, "To share files", "Photos and files to everyone") { starting = GroupMode.SHARE }
         }
         Text(
             "Join one", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant,
             modifier = Modifier.padding(start = 6.dp, top = 22.dp, bottom = 10.dp),
         )
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(cs.surfaceContainerLowest)) {
+            StartRow(Icons.Rounded.Language, tint, "With a code", "From anywhere: type it, or scan the QR") { joining = true }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(cs.outlineVariant))
             StartRow(Icons.Rounded.Groups, tint, "Groups nearby", "See the groups phones around you started", onMusic)
         }
+        starting?.let { mode -> GroupStartDialog(mode) { starting = null } }
+        if (joining) JoinByCodeDialog { joining = false }
         Text(
             "Once you're in a group, this page shows what it's doing.", fontSize = 13.5.sp, lineHeight = 19.sp, color = cs.onSurfaceVariant,
             modifier = Modifier.padding(start = 6.dp, top = 14.dp),
@@ -886,7 +949,7 @@ private fun WalkieView() {
                                 if (hold) Icons.Rounded.PanTool else if (GroupWalkie.micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff, null,
                                 tint = if (off) cs.onSurfaceVariant else Color.White, modifier = Modifier.size(50.dp),
                             )
-                            Text(label, color = if (off) cs.onSurfaceVariant else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
+                            Text(label, color = if (off) cs.onSurfaceVariant else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp))
                         }
                     }
                 }

@@ -3,8 +3,6 @@ package com.agani.syncup.devices
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -21,10 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Pin
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -66,26 +62,21 @@ private fun pesuKind(context: Context, uri: Uri): String {
 }
 
 /**
- * SyncUp Share → Over the internet (user, 2 Dec 2026). With [files] (picked here, or shared from another app):
- * send them to a Pesu contact (as Pesu messages), to my other device (SyncUp Live), or get a code (one file).
- * Without files: pick some, or receive with a code.
+ * SyncUp Share, when the other one isn't there now ("Not there right now?" on its Phone or computer page; user, 2 Dec 2026
+ * and 1 Jan 2027; [onSent]: they went this way, or to my device's own sheet): [files] go to a Talk contact (as messages), to my other device (SyncUp Live), or get a code (one file).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InternetShareSheet(files: List<Uri>, onDismiss: () -> Unit) {
+fun InternetShareSheet(files: List<Uri>, onSent: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var picked by remember { mutableStateOf(files) }
-    var step by remember { mutableStateOf(if (files.isEmpty()) "start" else "where") }
+    val picked = files
+    var step by remember { mutableStateOf("where") }
     var progress by remember { mutableStateOf<Float?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var code by remember { mutableStateOf<DropDto?>(null) }
     var device by remember { mutableStateOf<OtherDevice?>(null) }
-    var receive by remember { mutableStateOf(false) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) { picked = uris; step = "where" }
-    }
     val pesuReady = Pesu.enabled && Pesu.me?.let { !it.banned && it.agreed } == true && (AboutYou.age ?: 0) >= 18
     // Talk's ID isn't loaded until Talk opens: load it here, so "A Talk contact" is offered straight away.
     LaunchedEffect(Unit) { if (Pesu.enabled && Pesu.me == null && (AboutYou.age ?: 0) >= 18) Pesu.loadMe(context) }
@@ -103,6 +94,7 @@ fun InternetShareSheet(files: List<Uri>, onDismiss: () -> Unit) {
             progress = null
             if (error == null) {
                 Toast.makeText(context, "Sent to ${chat.peer.label} in Talk", Toast.LENGTH_SHORT).show()
+                onSent()
                 onDismiss()
             }
         }
@@ -113,27 +105,22 @@ fun InternetShareSheet(files: List<Uri>, onDismiss: () -> Unit) {
         scope.launch {
             error = null
             progress = 0f
-            Drops.send(context, uri) { progress = it }.onSuccess { code = it }.onFailure { error = it.message }
+            Drops.send(context, uri) { progress = it }.onSuccess { code = it; onSent() }.onFailure { error = it.message }
             progress = null
         }
     }
 
-    ModalBottomSheet(onDismissRequest = { if (progress == null) onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = { if (progress == null) onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = cs.surfaceContainerLowest) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text("Over the internet", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text("Send it another way", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             when (step) {
-                "start" -> {
-                    Text("To someone far away, or your other devices.", fontSize = 13.sp, color = cs.onSurfaceVariant)
-                    Choice(Icons.Rounded.UploadFile, "Send files", "Photos, videos or any file") { pick.launch(arrayOf("*/*")) }
-                    Choice(Icons.Rounded.Download, "Receive with a code", "Someone gave you a 6-letter code") { receive = true }
-                }
                 "where" -> {
-                    Text(if (picked.size == 1) "1 file — send it to:" else "${picked.size} files — send them to:", fontSize = 13.sp, color = cs.onSurfaceVariant)
-                    if (MyDevices.available) Choice(Icons.Rounded.Devices, "My other device", "Your TV or phone with SyncUp open") { step = "device" }
-                    if (pesuReady) Choice(Icons.Rounded.Forum, "A Talk contact", "Sent as Talk messages") { step = "pesu" }
+                    Text(if (picked.size == 1) "1 file. The other one can get it later." else "${picked.size} files. The other one can get them later.", fontSize = 13.sp, color = cs.onSurfaceVariant)
                     if (picked.size == 1) Choice(Icons.Rounded.Pin, "Get a code", "Anyone with SyncUp can get it for a day") { byCode() }
-                    else Text("Codes are for one file at a time.", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
-                    Text("Up to 10 MB a photo or file, 100 MB a video.", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+                    if (pesuReady) Choice(Icons.Rounded.Forum, "A Talk contact", "Sent as Talk messages") { step = "pesu" }
+                    if (MyDevices.available) Choice(Icons.Rounded.Devices, "My other device", "Your TV or phone with SyncUp open") { step = "device" }
+                    if (picked.size > 1) Text("Codes are for one file at a time.", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+                    Text("Up to 10 MB a photo or file, 100 MB a video. Bigger ones go straight, with both open.", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
                 }
                 "pesu" -> {
                     val chats = Pesu.chats.filter { it.state == "open" && !it.blocked && !it.peer.gone && !it.locked }
@@ -156,8 +143,7 @@ fun InternetShareSheet(files: List<Uri>, onDismiss: () -> Unit) {
         }
     }
     code?.let { d -> CodeMadeDialog(d) { code = null; onDismiss() } }
-    device?.let { d -> SendToDeviceSheet(d, onDismiss = { device = null; onDismiss() }, files = picked) }
-    if (receive) ReceiveCodeSheet(onDismiss = { receive = false; onDismiss() })
+    device?.let { d -> SendToDeviceSheet(d, onDismiss = { device = null; onSent(); onDismiss() }, files = picked) }
 }
 
 @Composable

@@ -56,6 +56,7 @@ object LiveRoutes {
         app = application
         Live.init(app)
         MyDevices.init(application)
+        com.agani.syncup.calls.Calls.init(app)  // Talk calls: ringing and the calls themselves
         Live.onConnected {
             MyDevices.roll()
             Pesu.refreshCount(app)  // the Talk tile's count, now and after every reconnect
@@ -121,6 +122,10 @@ object LiveRoutes {
                     Pesu.ping()
                     // Nothing of Talk on screen: still keep the tile's count right (one fetch after a burst).
                     if (Pesu.showingChat == 0L && !Pesu.showingList) Pesu.refreshSoon(app)
+                }
+                // Talk calls: ringing, answered (here or on another device), over — only the server says so.
+                kind == "call" && m.room.startsWith("pesu:") && m.from == "server" -> m.data.optJSONObject("call")?.let { o ->
+                    runCatching { gson.fromJson(o.toString(), com.agani.syncup.calls.CallDto::class.java) }.getOrNull()?.let { com.agani.syncup.calls.Calls.onCall(it) }
                 }
                 kind == "typing" && m.room.startsWith("pesu:") -> Pesu.typing(m.data.optLong("chat"), m.data.optString("what"))
                 // Talk → Groups: a People group's chat ("pg:<id>"). From the server, the message itself (shows at once),

@@ -933,6 +933,21 @@ private fun WatchScreen(exo: ExoPlayer, inPip: Boolean, volumeKeyAt: Long, visib
         }
     }
     com.agani.syncup.group.GroupJoinRequestDialog()
+    // The group's own notes ("Switched to mobile data"), here too while the player is in front.
+    val noteContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(com.agani.syncup.group.GroupLink.notice) {
+        com.agani.syncup.group.GroupLink.notice?.let {
+            android.widget.Toast.makeText(noteContext, it, android.widget.Toast.LENGTH_LONG).show()
+            com.agani.syncup.group.GroupLink.notice = null
+        }
+    }
+    // Just started for people anywhere: the group's code and QR, over the player.
+    androidx.compose.runtime.LaunchedEffect(com.agani.syncup.group.GroupLink.inviteWanted) {
+        if (com.agani.syncup.group.GroupLink.inviteWanted) {
+            com.agani.syncup.group.GroupLink.inviteWanted = false
+            groupSheets.invite = true
+        }
+    }
     com.agani.syncup.group.GroupSheets(groupSheets)
 }
 
@@ -965,7 +980,7 @@ private fun TopBar(onBack: () -> Unit, onGroup: () -> Unit, modifier: Modifier, 
         RoundIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", 26, onClick = onBack)
         Column(Modifier.weight(1f)) {
             Text(WatchParty.current?.title ?: WatchParty.roomName, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            SyncLine()
+            SyncLine(way = com.agani.syncup.group.GroupLink.myWay)
         }
         Avatars()
         Spacer(Modifier.width(8.dp))
@@ -987,7 +1002,7 @@ private fun TopBar(onBack: () -> Unit, onGroup: () -> Unit, modifier: Modifier, 
 }
 
 @Composable
-private fun SyncLine(modifier: Modifier = Modifier, color: Color = Color.White.copy(alpha = .85f)) {
+private fun SyncLine(modifier: Modifier = Modifier, color: Color = Color.White.copy(alpha = .85f), way: com.agani.syncup.group.GroupWay? = null) {
     val err = WatchParty.syncErrorMs
     val others = (WatchParty.people.size - 1).coerceAtLeast(0)
     val (dot, text) = when {
@@ -1003,7 +1018,8 @@ private fun SyncLine(modifier: Modifier = Modifier, color: Color = Color.White.c
     Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
         Spacer(Modifier.width(7.dp))
-        Text(text, color = color, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // [way]: Wi-Fi, Internet or Mobile data (full screen has no group bar to show it).
+        Text(if (way == null) text else "${way.label} · $text", color = color, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

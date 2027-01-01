@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
@@ -191,15 +192,21 @@ private fun ForestHome(now: ForestNow, onBack: () -> Unit, onMonth: () -> Unit) 
             }
         },
     ) {
+        // The top bar and its chips, down to here: the sky's sun, moon and clouds stay below them.
+        var barBottom by remember { mutableIntStateOf(0) }
         ForestScene(
             now, Modifier.fillMaxSize(),
+            clearTop = barBottom,
             onTap = { t, at ->
                 hits[0]++
                 val (title, text) = tapText(t, now)
                 tap = TapInfo(title, text, at)
             },
         )
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+        Column(
+            Modifier.fillMaxWidth().onSizeChanged { barBottom = it.height }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        ) {
             TopPill(now, dark, onBack, onMonth)
             Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Chip(ForestRules.seasonChip(now), dark)

@@ -91,7 +91,8 @@ object TalkNotify {
     /** A message in one line: words, or what it is ("📷 Photo", "GIF", "📍 Location"…) with its caption. */
     fun lineText(m: PesuMessageDto): String {
         TalkLocation.parse(m.text)?.let { p -> return "📍 Location" + (if (p.caption.isNotBlank()) " · ${p.caption}" else "") }
-        val media = m.media ?: return m.text.ifBlank { "New message" }
+        BatteryMessage.parse(m.text)?.let { b -> return BatteryMessage.line(BatteryMessage.text(b.level, b.charging, yours = b.yours), m.mine) + (if (b.caption.isNotBlank()) " · ${b.caption}" else "") }
+        val media = m.media ?: return com.agani.syncup.calls.CallLine.line(m.text, m.mine).ifBlank { "New message" }
         val label = when {
             media.gif -> "GIF"
             media.kind == "video" -> "🎬 Video"
@@ -181,12 +182,13 @@ object TalkNotify {
     private fun shortcutId(s: Shown) = "talk_" + key(s.group, s.id)
 
     /** Initials on a colour from the name (no picture is ever fetched for a person). */
-    private fun initials(name: String): IconCompat {
+    /** [colour]: the one this person has inside Talk, when it's known. */
+    internal fun initials(name: String, colour: Int? = null): IconCompat {
         val size = 192
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val colours = intArrayOf(0xFF2563EB.toInt(), 0xFF16A34A.toInt(), 0xFFDB2777.toInt(), 0xFFEA580C.toInt(), 0xFF7C3AED.toInt(), 0xFF4F46E5.toInt())
-        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colours[Math.floorMod(name.hashCode(), colours.size)] }
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colour ?: colours[Math.floorMod(name.hashCode(), colours.size)] }
         c.drawCircle(size / 2f, size / 2f, size / 2f, bg)
         val letters = com.agani.syncup.ui.initials(name)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {

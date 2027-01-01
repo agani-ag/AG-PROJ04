@@ -238,14 +238,14 @@ object Party {
     // ================================================================== starting / leaving
     /**
      * Start a party: a new group in Music party mode — or, hosting a group doing something else,
-     * switch it to music.
+     * switch it to music. [far]: for people anywhere (they come with its code), not phones nearby.
      */
-    fun startHosting(name: String) {
+    fun startHosting(name: String, far: Boolean = false) {
         if (GroupLink.active) {
             if (GroupLink.isHost && GroupLink.mode != GroupMode.MUSIC) GroupLink.switchTo(GroupMode.MUSIC)
             return
         }
-        GroupLink.startGroup(name.trim().ifBlank { "$myName's Party" }, GroupMode.MUSIC)
+        GroupLink.startGroup(name.trim().ifBlank { "$myName's Party" }, GroupMode.MUSIC, nearbyToo = !far, far = far)
     }
 
     /** Guest: leave the group. */
@@ -678,15 +678,28 @@ object Party {
             }
             val sent = g.sentOf(track.id)
             synchronized(sent) { sent.set(piece) }
-            val payload = GroupLink.payload(GroupMode.MUSIC, PartyWire.chunk(track.id, offset, buf, n))
-            g.inFlight[payload.id] = track.id to piece
-            g.movedAt[payload.id] = System.currentTimeMillis()
-            if (!GroupLink.send(g.endpointId, payload)) {
-                g.inFlight.remove(payload.id)
-                g.movedAt.remove(payload.id)
-                synchronized(sent) { sent.clear(piece) }
+            val payload = GroupLink.payload(GroupMode.MUSIC, PartyWire.chunk(track.id, offset, buf, n), bulk = true)
+            // Far-away guests who still need this piece get it in the same go (one upload for all of them).
+            val to = listOf(g) + guests.values.filter { o -> o !== g && GroupLink.oneCopy(g.endpointId, o.endpointId) && alsoNeeds(o, track, piece) }
+            to.forEach {
+                it.inFlight[payload.id] = track.id to piece
+                it.movedAt[payload.id] = System.currentTimeMillis()
+            }
+            if (!GroupLink.send(to.map { it.endpointId }, payload)) to.forEach {
+                it.inFlight.remove(payload.id)
+                it.movedAt.remove(payload.id)
+                it.sentOf(track.id).let { s -> synchronized(s) { s.clear(piece) } }
             }
         }
+    }
+
+    /** Whether [o] needs this piece soon too — then it's marked as sent to it. */
+    private fun alsoNeeds(o: Guest, t: PartyTrack, piece: Int): Boolean {
+        if (o.pump == null || o.inFlight.size >= WINDOW || t.id in o.own) return false
+        val count = pieceCount(t.size)
+        if (piece != 0 && piece != count - 1 && piece !in ahead(o, t, if (t.id == currentId) positionMs() else 0L, count)) return false
+        val sent = o.sentOf(t.id)
+        return synchronized(sent) { !sent.get(piece).also { sent.set(piece) } }
     }
 
     /**
@@ -699,7 +712,7 @@ object Party {
         g.inFlight.keys.filter { now - (g.movedAt[it] ?: 0L) > STUCK_MS }.forEach { id ->
             val (trackId, piece) = g.inFlight.remove(id) ?: return@forEach
             g.movedAt.remove(id)
-            GroupLink.cancel(id)
+            GroupLink.cancel(g.endpointId, id)
             g.sent[trackId]?.let { synchronized(it) { it.clear(piece) } }
             if (BuildConfig.DEBUG) Log.d(TAG, "piece $piece of song $trackId stuck on the way to ${g.name}: sending again")
         }
@@ -731,12 +744,7 @@ object Party {
         val count = pieceCount(t.size)
         val sent = g.sentOf(t.id)
         val wanted = g.wanted[t.id]
-        // Where the guest's player reads, else a little before where the song is now (a guess from the size; fine
-        // for constant-bitrate files, close enough for the rest).
-        val guessMs = nowMs - 3_000
-        val readAt = g.readAt[t.id] ?: if (guessMs <= 0 || t.durationMs <= 0) 0L else t.size * guessMs / t.durationMs
-        val from = (readAt / PartyWire.CHUNK).toInt().coerceIn(0, count)
-        val until = if (t.durationMs <= 0) count else minOf(count.toLong(), from + t.size * AHEAD_MS / t.durationMs / PartyWire.CHUNK + 1).toInt()
+        val soon = ahead(g, t, nowMs, count)
         return synchronized(sent) {
             fun free(i: Int) = i in 0 until count && !sent.get(i)
             when {
@@ -744,9 +752,20 @@ object Party {
                 wanted != null && free(wanted) -> wanted
                 free(0) -> 0
                 free(count - 1) -> count - 1
-                else -> sent.nextClearBit(from).takeIf { it < until }
+                else -> sent.nextClearBit(soon.first).takeIf { it in soon }
             }
         }
+    }
+
+    /** The pieces [g] should have by now: from where its player reads, up to [AHEAD_MS] past it. */
+    private fun ahead(g: Guest, t: PartyTrack, nowMs: Long, count: Int): IntRange {
+        // Where the guest's player reads, else a little before where the song is now (a guess from the size; fine
+        // for constant-bitrate files, close enough for the rest).
+        val guessMs = nowMs - 3_000
+        val readAt = g.readAt[t.id] ?: if (guessMs <= 0 || t.durationMs <= 0) 0L else t.size * guessMs / t.durationMs
+        val from = (readAt / PartyWire.CHUNK).toInt().coerceIn(0, count)
+        val until = if (t.durationMs <= 0) count else minOf(count.toLong(), from + t.size * AHEAD_MS / t.durationMs / PartyWire.CHUNK + 1).toInt()
+        return from until until
     }
 
     /** The songs a guest keeps: the playing one and the next one (the rest come when it's their turn). */
@@ -908,7 +927,7 @@ object Party {
                 val at = if (tailDone) offset else tail
                 val n = data.readPiece(at, buf) { GroupLink.role != GroupRole.GUEST }
                 if (n <= 0) break
-                val payload = GroupLink.payload(GroupMode.MUSIC, PartyWire.chunk(trackId, at, buf, n))
+                val payload = GroupLink.payload(GroupMode.MUSIC, PartyWire.chunk(trackId, at, buf, n), bulk = true)
                 uploadInFlight.add(payload.id)
                 if (!GroupLink.sendToHost(payload)) uploadInFlight.remove(payload.id)
                 if (tailDone) offset += n else tailDone = true

@@ -144,7 +144,7 @@ object GroupWalkie {
             active = true
             floor = null
             beeps = Beeps()
-            voiceOut = VoiceOut(onWake = { main.post { AudioRoute.backToCommunication(app, loud) } })
+            voiceOut = VoiceOut(onWake = { main.post { AudioRoute.backToCommunication(app, loud) } }, far = { GroupLink.anyFar })
             AudioRoute.enter(app, loud)
             GroupService.useMic(app, hasMic())
             if (talkMode == TalkMode.OPEN && micOn) startMic()

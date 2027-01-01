@@ -178,14 +178,13 @@ internal fun TogetherSheet(onNearby: () -> Unit) {
                 if (Live.state != Live.State.ON) Text("Connecting to SyncUp Live…", fontSize = 13.sp, color = cs.onSurfaceVariant)
                 Button(onClick = { TogetherOnline.create() }, enabled = Live.state == Live.State.ON,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) { Text("Make a room") }
-                OutlinedTextField(
-                    typed, { typed = it.uppercase().take(14); bad = false }, singleLine = true,
-                    label = { Text("Or join with a code") }, placeholder = { Text("SYNC-ABC-DEF") }, isError = bad,
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                Text("Or join with a code", fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+                com.agani.syncup.ui.CodeInput(
+                    typed, { typed = it; bad = false }, 6, error = if (bad) "That isn't a room's code." else null,
+                    onDone = { if (Live.state == Live.State.ON) bad = !TogetherOnline.join(typed) },
                 )
-                if (bad) Text("That isn't a 6-letter code.", color = cs.error, fontSize = 13.sp)
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { bad = !TogetherOnline.join(typed) }, enabled = typed.isNotBlank() && Live.state == Live.State.ON,
+                    OutlinedButton(onClick = { bad = !TogetherOnline.join(typed) }, enabled = typed.length == 6 && Live.state == Live.State.ON,
                         modifier = Modifier.weight(1f)) { Text("Join") }
                     OutlinedButton(onClick = scan, enabled = Live.state == Live.State.ON, modifier = Modifier.weight(1f)) { Text("Scan QR") }
                 }

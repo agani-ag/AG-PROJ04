@@ -59,6 +59,7 @@ data class LiveMessage(val room: String, val from: String, val data: JSONObject)
  */
 object Live {
     enum class State { OFF, CONNECTING, ON }
+    private const val KEY_URL = "url"
 
     var state by mutableStateOf(State.OFF)
         private set
@@ -87,14 +88,44 @@ object Live {
         if (::app.isInitialized) return
         app = context.applicationContext
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) { foreground = true; ensure() }
+            override fun onStart(owner: LifecycleOwner) {
+                foreground = true
+                // Kept open in the background ([hold]): say again what the others were told had stopped.
+                if (state == State.ON) connected.forEach { runCatching { it() } }
+                ensure()
+            }
             override fun onStop(owner: LifecycleOwner) {
                 foreground = false
                 closing.forEach { runCatching { it() } }  // last words first (e.g. "bye" to my other devices)
-                close()
+                if (holds.isEmpty()) close()
             }
         })
     }
+
+    private val holds = ConcurrentHashMap.newKeySet<String>()
+    private val wanted get() = foreground || holds.isNotEmpty()
+
+    /** Keep the connection open in the background too while [tag] needs it: a ringing or running call, a big file going
+     *  straight to another device. Always paired with [release]. */
+    fun hold(tag: String) {
+        holds += tag
+        // Woken by a push (a call), the config hasn't been fetched in this run: the address from last time.
+        if (url.isBlank()) url = prefs().getString(KEY_URL, null).orEmpty()
+        ensure()
+    }
+
+    private fun prefs() = app.getSharedPreferences("live", Context.MODE_PRIVATE)
+
+    fun release(tag: String) {
+        holds -= tag
+        if (!wanted) close()
+    }
+
+    /** Wait until it's connected (it may just be starting), at most [ms]. */
+    suspend fun awaitOn(ms: Long = 10_000): Boolean = withTimeoutOrNull(ms) {
+        while (state != State.ON || socket == null) delay(50)
+        true
+    } ?: false
 
     private val closing = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
@@ -104,6 +135,7 @@ object Live {
     /** The relay's address from the server's config ("" = none). */
     fun setUrl(context: Context, value: String) {
         init(context)
+        if (prefs().getString(KEY_URL, null) != value) prefs().edit().putString(KEY_URL, value).apply()
         if (value == url) return
         url = value
         reconnect()
@@ -153,7 +185,7 @@ object Live {
 
     // ------------------------------------------------------------------ the connection
     private fun ensure() {
-        if (!::app.isInitialized || !foreground || url.isBlank() || socket != null || retry?.isActive == true) return
+        if (!::app.isInitialized || !wanted || url.isBlank() || socket != null || retry?.isActive == true) return
         val gen = ++generation
         state = State.CONNECTING
         retry = scope.launch { open(gen) }
@@ -168,14 +200,17 @@ object Live {
         state = State.OFF
     }
 
+    /** A fresh ticket for this phone from the server (throws without a connection). A far-away group uses one too. */
+    internal suspend fun ticket(context: Context): LiveTicketDto {
+        val token = TokenStore(context).token()
+        return ApiClient.service.liveTicket(
+            token?.let { "Bearer $it" }, com.agani.syncup.pesu.Pesu.keyFor(context),
+            TokenStore(context).deviceId(), DeviceRegistrar.deviceSecret(context),
+        )
+    }
+
     private suspend fun open(gen: Int) {
-        val ticket = runCatching {
-            val token = TokenStore(app).token()
-            ApiClient.service.liveTicket(
-                token?.let { "Bearer $it" }, com.agani.syncup.pesu.Pesu.keyFor(app),
-                TokenStore(app).deviceId(), DeviceRegistrar.deviceSecret(app),
-            )
-        }.getOrNull()
+        val ticket = runCatching { ticket(app) }.getOrNull()
         if (gen != generation) return
         if (ticket == null || ticket.ticket.isBlank() || ticket.url.isBlank()) {
             later(gen)
@@ -189,13 +224,13 @@ object Live {
     private fun later(gen: Int) {
         if (gen != generation) return
         socket = null
-        state = if (foreground && url.isNotBlank()) State.CONNECTING else State.OFF
-        if (!foreground || url.isBlank()) return
+        state = if (wanted && url.isNotBlank()) State.CONNECTING else State.OFF
+        if (!wanted || url.isBlank()) return
         val wait = (2_000L shl attempts.coerceAtMost(5)).coerceAtMost(60_000L)
         attempts++
         retry = scope.launch {
             delay(wait)
-            if (gen == generation && foreground) {
+            if (gen == generation && wanted) {
                 val next = ++generation
                 open(next)
             }

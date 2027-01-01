@@ -247,6 +247,8 @@ internal class VoiceIn(
 internal class VoiceOut(
     /** The speaker is about to start after a quiet spell (speaker thread). */
     private val onWake: () -> Unit,
+    /** Someone is far away: over the internet voices come less evenly, so a little more is kept in hand. */
+    private val far: () -> Boolean = { false },
 ) {
     private class Stream(val codec: Int) {
         val decoder = runCatching { Voice.decoder(codec) }.getOrNull()
@@ -357,19 +359,20 @@ internal class VoiceOut(
             while (running) {
                 mix.fill(0)
                 var any = false
+                val away = far()
                 synchronized(lock) {
                     for (s in streams.values) {
                         if (!s.playing) {
-                            // Keep ~80 ms in hand before starting someone's voice.
-                            if (s.size >= Voice.FRAME * 4) {
+                            // Keep ~80 ms in hand before starting someone's voice (240 ms over the internet).
+                            if (s.size >= Voice.FRAME * (if (away) 12 else 4)) {
                                 s.playing = true
                                 s.empty = 0
                             } else {
                                 continue
                             }
                         }
-                        // More than 0.3 s behind (a burst after a stall): catch up.
-                        s.trim(Voice.FRAME * 15)
+                        // More than 0.3 s behind (a burst after a stall; 0.7 s over the internet): catch up.
+                        s.trim(Voice.FRAME * (if (away) 35 else 15))
                         if (s.take(mix)) {
                             any = true
                             s.empty = 0

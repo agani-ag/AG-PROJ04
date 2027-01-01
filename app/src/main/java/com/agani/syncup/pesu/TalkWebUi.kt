@@ -333,24 +333,20 @@ internal fun LinkedDevicesPage(onBack: () -> Unit) {
     }
 }
 
-/** The code typed instead of scanned: SYNC-XXXX-XXXX (dashes and spaces don't matter). */
+/** The code typed instead of scanned: a box for each letter after SYNC-. */
 @Composable
 private fun CodeDialog(onDismiss: () -> Unit, onCode: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    val clean = text.uppercase().filter { it.isLetterOrDigit() }.removePrefix("SYNC")
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text("Enter the code") },
         text = {
             Column {
                 Text("Type the code shown under the QR on the computer.", fontSize = 14.sp)
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(value = text, onValueChange = { if (it.length <= 16) text = it }, singleLine = true,
-                    placeholder = { Text("SYNC-XXXX-XXXX") },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, keyboardType = KeyboardType.Ascii),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 18.sp))
+                com.agani.syncup.ui.CodeInput(text, { text = it }, 8, autoFocus = true, onDone = { onCode(text) })
             }
         },
-        confirmButton = { TextButton(onClick = { onCode(clean) }, enabled = clean.length == 8) { Text("Next") } },
+        confirmButton = { TextButton(onClick = { onCode(text) }, enabled = text.length == 8) { Text("Next") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 

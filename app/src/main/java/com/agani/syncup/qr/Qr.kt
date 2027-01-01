@@ -45,6 +45,10 @@ object Qr {
     const val PESU = "pesu"
     /** People: someone's connect code, or a group's invitation (8 characters, like a Talk ID). */
     const val PEOPLE = "people"
+    /** A SyncUp Group to join over the internet (the host's invite, 6 letters). */
+    const val GROUP = "group"
+    /** Files straight to or from a computer (or phone) that shows this code: its /share/<code>/ page (p2p/P2p.kt). */
+    const val P2P = "p2p"
 
     /** MainActivity: where any scanned QR goes (a SyncUp QR → its tool; a web address → a new tab; else its text). */
     var router: ((String) -> Unit)? = null
@@ -56,9 +60,12 @@ object Qr {
     fun isOurs(url: String): Boolean {
         val found = parse(url) ?: return false
         if (url.startsWith("syncup:", ignoreCase = true)) return found.first.isNotEmpty()
-        val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: return false
-        val ours = runCatching { java.net.URI(ApiClient.siteRoot).host }.getOrNull()?.lowercase()
-        return host == ours || host == "microman2000.pythonanywhere.com"
+        return ourSite(runCatching { java.net.URI(url).host }.getOrNull())
+    }
+
+    private fun ourSite(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h == "microman2000.pythonanywhere.com" || h == runCatching { java.net.URI(ApiClient.siteRoot).host }.getOrNull()?.lowercase()
     }
 
     /** Scan, then open whatever it was (the main page's and browser menu's "Scan QR code"). */
@@ -93,7 +100,7 @@ object Qr {
         return c.takeIf { (it.length == 6 || it.length == 8) && it != t.filter { ch -> ch.isLetterOrDigit() }.uppercase() }
     }
 
-    fun link(kind: String, code: String): String = ApiClient.siteRoot + "go/$kind/" + code.filter { it.isLetterOrDigit() }.uppercase() + "/"
+    fun link(kind: String, code: String): String = ApiClient.siteRoot + (if (kind == P2P) "share/" else "go/$kind/") + code.filter { it.isLetterOrDigit() }.uppercase() + "/"
 
     /** (kind, code) from a scanned QR or a link: our /go/… links and syncup://… — else null. */
     fun parse(text: String): Pair<String, String>? {
@@ -102,12 +109,13 @@ object Qr {
         val segments = uri.rawPath.orEmpty().split('/').filter { it.isNotBlank() }
         val parts = when (uri.scheme?.lowercase()) {
             "syncup" -> listOfNotNull(uri.host) + segments
-            "http", "https" -> segments.dropWhile { it != "go" }.drop(1)
+            // /share/<code> is a name other sites use too: only on ours.
+            "http", "https" -> if (segments.size == 2 && segments[0] == "share" && ourSite(uri.host)) listOf(P2P, segments[1]) else segments.dropWhile { it != "go" }.drop(1)
             else -> emptyList()
         }
         val kind = parts.getOrNull(0) ?: return null
         val code = parts.getOrNull(1)?.filter { it.isLetterOrDigit() }?.uppercase() ?: return null
-        if (kind !in setOf(DECIDE, DROP, PESU, PEOPLE) || code.length !in 6..8) return null
+        if (kind !in setOf(DECIDE, DROP, PESU, PEOPLE, GROUP, P2P) || code.length !in 6..8) return null
         return kind to code
     }
 
