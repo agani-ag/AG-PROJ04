@@ -217,6 +217,12 @@ internal fun seconds(s: Double?): String {
 
 @Composable
 internal fun Avatar(person: PesuPersonDto, size: Int = 44) {
+    if (person.code == com.agani.syncup.calls.SUPPORT_CODE) {  // on a call with SyncUp Support
+        Box(Modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.SupportAgent, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size((size * 0.55).dp))
+        }
+        return
+    }
     val letters = com.agani.syncup.ui.initials(person.name, empty = person.code.take(2))
     Box {
         Box(Modifier.size(size.dp).clip(CircleShape).background(Color(avatarColour(person.code))),
@@ -572,6 +578,9 @@ private fun Home(onBack: () -> Unit, onOpen: (Long) -> Unit, onOpenGroup: (Long)
         if (support != null) Pesu.refreshSupport(context)
         firstLoad = false
     }
+    // The chat with admin has news (a message, a call): its row follows at once too.
+    val supportNews = com.agani.syncup.chat.ChatEvents.pings
+    LaunchedEffect(supportNews) { if (supportNews > 0 && support != null && listInFront) Pesu.refreshSupport(context) }
 
     WatchPresence((Pesu.chats + Pesu.requests).map { it.peer.code }, agents = support != null && !support.agent)
     if (searchAll) {
@@ -737,7 +746,8 @@ private fun SupportRow(s: TalkSupport, onClick: () -> Unit) {
             }
             val said = when {
                 last == null -> if (s.agent) "People's chats with SyncUp" else "Ask us anything — we'll reply here"
-                else -> (if (last.sender == "user" && !s.agent) "You: " else "") + last.body.ifBlank { if (last.image) "📷 Photo" else "Message" }
+                else -> (if (last.sender == "user" && !s.agent) "You: " else "") +
+                    com.agani.syncup.calls.CallLine.line(last.body, mine = last.sender == (if (s.agent) "admin" else "user")).ifBlank { if (last.image) "📷 Photo" else "Message" }
             }
             Text(said, fontSize = 14.sp, color = if (unread > 0) cs.onSurface else cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

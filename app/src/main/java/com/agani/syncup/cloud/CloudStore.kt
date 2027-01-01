@@ -74,9 +74,9 @@ interface CloudSource {
     fun forget() {}
 }
 
-/** Server calls with the person's sign-in; errors in the server's own words. */
-internal suspend fun <T> server(context: Context, call: suspend (auth: String) -> T): T {
-    val token = TokenStore(context).token() ?: throw CloudException("Sign in again to use Cloud.")
+/** Server calls with the person's sign-in; errors in the server's own words. [what]: the name in our own ones. */
+internal suspend fun <T> server(context: Context, what: String = "Cloud", call: suspend (auth: String) -> T): T {
+    val token = TokenStore(context).token() ?: throw CloudException("Sign in again to use $what.")
     return try {
         call("Bearer $token")
     } catch (e: HttpException) {
@@ -85,7 +85,7 @@ internal suspend fun <T> server(context: Context, call: suspend (auth: String) -
             JSONObject(e.response()?.errorBody()?.string().orEmpty()).let { it.str("message").ifBlank { it.str("error") } }
         }.getOrNull()?.takeIf { it.isNotBlank() }
         // The server's own messages are written for people; anything else (a crash, a gateway) isn't.
-        throw CloudException(msg ?: if (e.code() >= 500) "Cloud is having trouble. Please try again in a little while." else "Something went wrong. Please try again.")
+        throw CloudException(msg ?: if (e.code() >= 500) "$what is having trouble. Please try again in a little while." else "Something went wrong. Please try again.")
     } catch (e: java.io.IOException) {
         throw CloudException("No connection — check the internet and try again.")
     }

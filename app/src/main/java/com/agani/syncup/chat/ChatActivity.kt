@@ -25,7 +25,7 @@ class ChatActivity : ComponentActivity() {
         setContent {
             val mode = AppPrefs(this).themeMode()
             AgHubTheme(darkTheme = mode == ThemeMode.DARK || mode == ThemeMode.BLACK) {
-                ChatApp(agent = agent, startWith = with, onClose = { finish() })
+                com.agani.syncup.calls.WithCallStrip { ChatApp(agent = agent, startWith = with, onClose = { finish() }) }
             }
         }
     }

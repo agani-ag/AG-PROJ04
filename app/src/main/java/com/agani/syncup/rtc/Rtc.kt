@@ -57,7 +57,7 @@ object Rtc {
     internal val STUN = Ice(listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()), false, known = false)
     // A new connection every time: one kept from before (Wi-Fi went, mobile data came) is dead, and waiting for it looked
     // like "there's no call relay" (found 1 Jan 2027).
-    private val http by lazy { OkHttpClient.Builder().callTimeout(6, TimeUnit.SECONDS).connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS)).build() }
+    private val http by lazy { OkHttpClient.Builder().dns(com.agani.syncup.live.RelayDns).connectTimeout(4, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS).connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS)).build() }
     private var kept: Ice? = null
     private var keptTo = 0L
     private val random = SecureRandom()

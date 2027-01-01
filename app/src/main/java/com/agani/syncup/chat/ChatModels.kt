@@ -36,6 +36,8 @@ data class ChatThreadDto(
     @SerializedName("user_typing") val userTyping: Boolean = false,
     val images: Boolean = false,
     val account: ChatPersonDto? = null,
+    /** May I call the other side? null: calls with support are off (no buttons). */
+    val calls: com.agani.syncup.calls.CanCallDto? = null,
 )
 
 data class ChatSentDto(val message: ChatMessageDto? = null)

@@ -3,10 +3,15 @@ package com.agani.syncup.calls
 import com.agani.syncup.pesu.PesuPersonDto
 import com.google.gson.annotations.SerializedName
 
-/** One side's view of a call (AG-PROJ01 mobileapi/talk_calls.py call_dict). [id] is its secret token; [direct]: the two
- *  are connected in People, so their phones may connect straight to each other. */
+/** One side's view of a call (AG-PROJ01 mobileapi/talk_calls.py and support_calls.py call_dict). [id] is its secret token;
+ *  [direct]: the two are connected in People (or it's a support call), so they may connect straight to each other. */
 data class CallDto(
     val id: String = "",
+    /** A call in the chat with admin: from a person to SyncUp Support, or the other way round. */
+    val support: Boolean = false,
+    /** Support's side of a support call: who of the team has it. */
+    val by: String = "",
+    /** The Talk chat; for a support call the person's account on support's side, 0 on the person's. */
     val chat: Long = 0,
     val video: Boolean = false,
     /** ringing · answered · declined · missed · cancelled · ended · busy */
@@ -27,6 +32,9 @@ data class CallDto(
 
     companion object { val OVER = setOf("declined", "missed", "cancelled", "ended", "busy") }
 }
+
+/** SyncUp Support as the other side of a call (the server's word for it). */
+internal const val SUPPORT_CODE = "support"
 
 data class CallAnswerDto(val call: CallDto? = null)
 

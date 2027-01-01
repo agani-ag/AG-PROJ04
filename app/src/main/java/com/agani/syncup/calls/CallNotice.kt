@@ -9,6 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -21,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.agani.syncup.R
 import com.agani.syncup.pesu.TalkNotify
 import kotlinx.coroutines.CoroutineScope
@@ -29,7 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * A Talk call's notifications. Ringing: Android's own call notification with Answer and Decline; it rings with the
+ * A call's notifications (Talk, and SyncUp Support). Ringing: Android's own call notification with Answer and Decline; it rings with the
  * phone's ringtone (the system plays it, so it rings on even if SyncUp is put to sleep) and opens the call screen over
  * the lock screen. It stops by itself when the ring is over. During the call: a quiet one with Hang up.
  */
@@ -47,32 +51,50 @@ object CallNotice {
     fun channels(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val m = context.getSystemService(NotificationManager::class.java)
-        m.createNotificationChannel(NotificationChannel(RING_CHANNEL, "Incoming Talk calls", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Rings when someone calls you on Talk"
+        m.createNotificationChannel(NotificationChannel(RING_CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Rings when someone on Talk, or SyncUp Support, calls you"
             setSound(ringtone(), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             enableVibration(true)
             vibrationPattern = BUZZ
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         })
-        m.createNotificationChannel(NotificationChannel(ON_CHANNEL, "Talk call in progress", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Shown while you're on a Talk call"
+        m.createNotificationChannel(NotificationChannel(ON_CHANNEL, "Call in progress", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Shown while you're on a call"
         })
     }
 
     private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
-    private fun person(c: TalkCall) = Person.Builder().setName(c.name).setKey("call:" + c.peer.code).setIcon(TalkNotify.initials(c.name, if (c.name == "Talk") null else com.agani.syncup.pesu.avatarColour(c.peer.code).toInt())).setImportant(true).build()
+    private fun person(context: Context, c: TalkCall) = Person.Builder().setName(c.name).setKey("call:" + c.peer.code)
+        .setIcon(if (c.peer.code == SUPPORT_CODE) supportIcon(context)
+            else TalkNotify.initials(c.name, if (c.name == "Talk") null else com.agani.syncup.pesu.avatarColour(c.peer.code).toInt()))
+        .setImportant(true).build()
+
+    /** SyncUp Support's headset, as in its chat. */
+    private fun supportIcon(context: Context): IconCompat {
+        val size = 192
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2563EB.toInt() })
+        ContextCompat.getDrawable(context, R.drawable.ic_notify_admin_chat)?.mutate()?.apply {
+            setTint(0xFFFFFFFF.toInt())
+            setBounds(size / 4, size / 4, size * 3 / 4, size * 3 / 4)
+            draw(canvas)
+        }
+        return IconCompat.createWithBitmap(bmp)
+    }
 
     fun ring(context: Context, c: TalkCall, forMs: Long) {
         channels(context)
-        val show = PendingIntent.getActivity(context, 4711, CallActivity.show(context, c.id), FLAGS)
-        val answer = PendingIntent.getActivity(context, 4712, CallActivity.answer(context, c.id), FLAGS)
-        val decline = PendingIntent.getBroadcast(context, 4713, Intent(context, CallReceiver::class.java).setAction(CallReceiver.DECLINE).putExtra(CallReceiver.ID, c.id), FLAGS)
+        val show = PendingIntent.getActivity(context, 4711, CallActivity.show(context, c), FLAGS)
+        val answer = PendingIntent.getActivity(context, 4712, CallActivity.answer(context, c), FLAGS)
+        val decline = PendingIntent.getBroadcast(context, 4713, Intent(context, CallReceiver::class.java).setAction(CallReceiver.DECLINE).putExtra(CallReceiver.ID, c.id)
+            .putExtra(CallReceiver.SUPPORT, c.support), FLAGS)
         val n = NotificationCompat.Builder(context, RING_CHANNEL)
             .setSmallIcon(R.drawable.ic_notify_call)
             .setContentTitle(c.name)
             .setContentText(if (c.video) "Incoming video call" else "Incoming voice call")
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person(c), decline, answer).setIsVideo(c.video))
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person(context, c), decline, answer).setIsVideo(c.video))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -125,10 +147,10 @@ object CallNotice {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(PendingIntent.getActivity(context, 4714, CallActivity.show(context), FLAGS))
-        if (c == null) return b.setContentTitle("Talk call").build()
+        if (c == null) return b.setContentTitle("Call").build()
         val end = PendingIntent.getBroadcast(context, 4715, Intent(context, CallReceiver::class.java).setAction(CallReceiver.HANG_UP), FLAGS)
         b.setContentTitle(c.name).setContentText(if (c.up) "On a call" else if (c.answered || c.taking) "Connecting…" else "Calling…")
-            .setStyle(NotificationCompat.CallStyle.forOngoingCall(person(c), end).setIsVideo(c.video))
+            .setStyle(NotificationCompat.CallStyle.forOngoingCall(person(context, c), end).setIsVideo(c.video))
         if (c.startedAt > 0) b.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - c.startedAt))
         return b.build()
     }
@@ -141,9 +163,10 @@ class CallReceiver : BroadcastReceiver() {
             HANG_UP -> Calls.hangUp()
             DECLINE -> {
                 val id = intent.getStringExtra(ID) ?: return
+                val support = intent.getBooleanExtra(SUPPORT, false)
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.Main).launch {
-                    try { withTimeoutOrNull(9_000) { Calls.decline(context.applicationContext, id) } } finally { runCatching { pending.finish() } }
+                    try { withTimeoutOrNull(9_000) { Calls.decline(context.applicationContext, id, support) } } finally { runCatching { pending.finish() } }
                 }
             }
         }
@@ -153,6 +176,7 @@ class CallReceiver : BroadcastReceiver() {
         const val DECLINE = "com.agani.syncup.action.CALL_DECLINE"
         const val HANG_UP = "com.agani.syncup.action.CALL_HANG_UP"
         const val ID = "call"
+        const val SUPPORT = "support"
     }
 }
 

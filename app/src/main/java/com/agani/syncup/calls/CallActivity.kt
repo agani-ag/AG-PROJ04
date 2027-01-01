@@ -104,16 +104,18 @@ class CallActivity : ComponentActivity() {
                 val video = i.getBooleanExtra(VIDEO, false)
                 val who = PesuPersonDto(code = i.getStringExtra(CODE).orEmpty(), shown = i.getStringExtra(SHOWN).orEmpty(), name = i.getStringExtra(NAME).orEmpty())
                 val chat = i.getLongExtra(CHAT, 0)
-                allow(video) { cam -> Calls.start(this, chat, who, video, cam) }
+                val support = i.getBooleanExtra(SUPPORT, false)
+                allow(video) { cam -> Calls.start(this, chat, who, video, cam, support) }
             }
             "show", "answer" -> {
                 val id = i.getStringExtra(ID) ?: return
                 val answer = i.getStringExtra(DO) == "answer"
+                val support = i.getBooleanExtra(SUPPORT, false)
                 i.removeExtra(DO)
                 if (Calls.now?.id == id) { if (answer) answerNow() ; return }
                 pending = true
                 lifecycleScope.launch {
-                    val there = Calls.known(this@CallActivity, id)
+                    val there = Calls.known(this@CallActivity, id, support)
                     if (!there) say("The call has ended.") else if (answer) answerNow()
                     if (then == null) pending = false
                 }
@@ -229,17 +231,19 @@ class CallActivity : ComponentActivity() {
         private const val CODE = "code"
         private const val SHOWN = "shown"
         private const val NAME = "name"
+        private const val SUPPORT = "support"
 
         private fun intent(context: Context) = Intent(context, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
 
-        /** The call that's on (or ringing: [id]). */
-        fun show(context: Context, id: String? = null): Intent = intent(context).apply { if (id != null) putExtra(DO, "show").putExtra(ID, id) }
+        /** The call that's on; [ringing]: one that rings (this run of SyncUp may not know it any more when it's tapped). */
+        fun show(context: Context, ringing: TalkCall? = null): Intent =
+            intent(context).apply { if (ringing != null) putExtra(DO, "show").putExtra(ID, ringing.id).putExtra(SUPPORT, ringing.support) }
 
-        internal fun answer(context: Context, id: String): Intent = intent(context).putExtra(DO, "answer").putExtra(ID, id)
+        internal fun answer(context: Context, c: TalkCall): Intent = intent(context).putExtra(DO, "answer").putExtra(ID, c.id).putExtra(SUPPORT, c.support)
 
-        /** Call the other person in a chat. */
-        fun call(context: Context, chat: Long, peer: PesuPersonDto, video: Boolean): Intent = intent(context)
-            .putExtra(DO, "call").putExtra(CHAT, chat).putExtra(VIDEO, video)
+        /** Call the other person in a chat; [support]: see [Calls.start]. */
+        fun call(context: Context, chat: Long, peer: PesuPersonDto, video: Boolean, support: Boolean = false): Intent = intent(context)
+            .putExtra(DO, "call").putExtra(CHAT, chat).putExtra(VIDEO, video).putExtra(SUPPORT, support)
             .putExtra(CODE, peer.code).putExtra(SHOWN, peer.shown).putExtra(NAME, peer.name)
     }
 }

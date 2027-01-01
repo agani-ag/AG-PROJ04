@@ -75,7 +75,7 @@ object Live {
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().dns(RelayDns).connectTimeout(5, TimeUnit.SECONDS).pingInterval(25, TimeUnit.SECONDS).build()
     private val listeners = CopyOnWriteArrayList<(LiveMessage) -> Unit>()
     private val connected = CopyOnWriteArrayList<() -> Unit>()
     private val joined = ConcurrentHashMap.newKeySet<String>()

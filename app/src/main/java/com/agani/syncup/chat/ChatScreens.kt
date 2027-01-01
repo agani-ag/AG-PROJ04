@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Shortcut
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -87,7 +89,13 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.agani.syncup.browser.ui.BarIcon
 import com.agani.syncup.browser.ui.EmptyState
+import com.agani.syncup.calls.CallActivity
+import com.agani.syncup.calls.CallCard
+import com.agani.syncup.calls.CallLine
+import com.agani.syncup.calls.Calls
+import com.agani.syncup.calls.SUPPORT_CODE
 import com.agani.syncup.music.ToolTopBar
+import com.agani.syncup.pesu.PesuPersonDto
 import com.agani.syncup.ui.ChatAvatar
 import com.agani.syncup.ui.ChatBubble
 import com.agani.syncup.ui.ChatComposer
@@ -215,6 +223,21 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
         else -> presence(false, p?.online == true, p?.lastSeenMs ?: 0)
     }
 
+    /** Call them, or say why not (user, 1 Jan 2027: calls with support — the person, or anyone for a support agent). */
+    fun ring(video: Boolean) {
+        val can = conv.calls
+        when {
+            Calls.busy -> runCatching { context.startActivity(CallActivity.show(context)) }
+            can == null -> toast("Calls are switched off right now.")
+            !can.ok -> toast(can.why)
+            else -> {
+                val who = if (conv.target == null) PesuPersonDto(code = SUPPORT_CODE, shown = title, name = title)
+                    else PesuPersonDto(code = "acct${conv.target}", shown = p?.email.orEmpty(), name = p?.name?.ifBlank { null } ?: p?.email ?: title)
+                runCatching { context.startActivity(CallActivity.call(context, conv.target ?: 0L, who, video, support = true)) }
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(cs.surface).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         ChatTopBar(
             title = if (conv.target == null) title else p?.name?.takeIf { it.isNotBlank() } ?: title,
@@ -225,6 +248,11 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
                     fg = Color.White, online = p?.online == true)
             },
         ) {
+            conv.calls?.takeIf { !com.agani.syncup.home.TvMode.isTv(context) }?.let { can ->  // a TV has no microphone
+                val dim = cs.onSurface.copy(alpha = if (can.ok) 1f else 0.38f)
+                BarIcon(Icons.Rounded.Videocam, "Video call", tint = dim) { ring(true) }
+                BarIcon(Icons.Rounded.Call, "Voice call", tint = dim) { ring(false) }
+            }
             Box {
                 BarIcon(Icons.Rounded.MoreVert, "More") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -269,10 +297,11 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
                             val m = r.msg
                             val pd = r.pending
                             val img = m?.image?.takeIf { it.url.isNotBlank() }
+                            val call = if (img == null) CallLine.parse(m?.body) else null  // a finished call
                             Column(Modifier.animateItem()) {
                                 if (older == null || !chatSameDay(older.atMs, r.atMs)) ChatDateChip(chatDay(r.atMs))
                                 ChatBubble(
-                                    text = m?.body ?: pd?.text.orEmpty(),
+                                    text = if (call != null) "" else m?.body ?: pd?.text.orEmpty(),
                                     mine = r.mine,
                                     time = chatTime(r.atMs),
                                     firstOfRun = older == null || !sameRun(older.mine, older.atMs, r.mine, r.atMs),
@@ -286,8 +315,9 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
                                     onRetry = if (pd != null) { { scope.launch { conv.retry(pd) } } } else null,
                                     edited = m?.edited == true,
                                     onLongPress = if (m != null) { { acting = m } } else null,
-                                    media = { _ ->
-                                        if (img != null) {
+                                    media = { fg ->
+                                        if (call != null) CallCard(call, r.mine, fg, onCall = { ring(call.video) }, onLongPress = { acting = m })
+                                        else if (img != null) {
                                             val ratio = if ((img.width ?: 0) > 0 && (img.height ?: 0) > 0) img.width!!.toFloat() / img.height!! else 1f
                                             AsyncImage(
                                                 model = sized(img.url, 600), contentDescription = "Photo", contentScale = ContentScale.Crop,
@@ -356,7 +386,7 @@ fun ChatThreadScreen(conv: ChatConversation, title: String, onBack: () -> Unit) 
     )
     acting?.let { m ->
         MessageActions(
-            text = m.body, canEdit = conv.isMine(m) && m.body.isNotBlank(), canDelete = conv.isMine(m),
+            text = m.body, canEdit = conv.isMine(m) && m.body.isNotBlank() && CallLine.parse(m.body) == null, canDelete = conv.isMine(m),
             onEdit = { editing = m; draft = m.body }, onDelete = { deleting = m }, onDismiss = { acting = null },
         )
     }
@@ -514,7 +544,7 @@ fun ChatInboxScreen(inbox: ChatInbox, onOpen: (id: Long, name: String) -> Unit, 
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(c.name.ifBlank { c.email }, fontSize = 15.5.sp, fontWeight = if (c.unread > 0) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text((if (c.lastSender == "admin") "You: " else "") + c.lastBody, fontSize = 13.5.sp,
+                                Text((if (c.lastSender == "admin") "You: " else "") + CallLine.line(c.lastBody, mine = c.lastSender == "admin"), fontSize = 13.5.sp,
                                     color = if (c.unread > 0) cs.onSurface else cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Column(horizontalAlignment = Alignment.End) {

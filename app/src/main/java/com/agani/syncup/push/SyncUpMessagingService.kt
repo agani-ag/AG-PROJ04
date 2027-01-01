@@ -33,13 +33,15 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             runCatching { kotlinx.coroutines.runBlocking { com.agani.syncup.pesu.TalkBattery.report(applicationContext, force = true) } }
             return
         }
-        // A Talk call: somebody rings, or it's over — no name in the push, the phone asks who it is (calls/Calls.kt).
+        // A call (Talk, or "support": with SyncUp Support): somebody rings, or it's over — no name in the push, the phone
+        // asks who it is (calls/Calls.kt).
         if (message.data["type"] == "talk_call") {
             val id = message.data["call"] ?: return
             runCatching {
                 kotlinx.coroutines.runBlocking {
                     kotlinx.coroutines.withTimeoutOrNull(9_000) {
-                        com.agani.syncup.calls.Calls.onPush(applicationContext, id, message.data["state"].orEmpty(), message.data["client"].orEmpty())
+                        com.agani.syncup.calls.Calls.onPush(applicationContext, id, message.data["state"].orEmpty(), message.data["client"].orEmpty(),
+                            support = message.data["support"] == "1")
                     }
                 }
             }
@@ -88,8 +90,8 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             return
         }
         val notif = message.notification
-        val title = notif?.title ?: message.data["title"] ?: "SyncUp"
-        val body = notif?.body ?: message.data["body"] ?: ""
+        var title = notif?.title ?: message.data["title"] ?: "SyncUp"
+        var body = notif?.body ?: message.data["body"] ?: ""
         // Image from the notification payload or a `data.image` key. (When the app is backgrounded,
         // Android shows notification-payload images itself; this covers the foreground case.)
         val imageUrl = notif?.imageUrl?.toString() ?: message.data["image"]
@@ -98,6 +100,11 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             // An open chat looks for the new message at once; while a chat is on screen it needs no notification.
             com.agani.syncup.chat.ChatEvents.received()
             if (com.agani.syncup.chat.ChatEvents.showing) return
+            // A call I missed isn't a "new message": "SyncUp Support · Missed voice call".
+            if (com.agani.syncup.calls.CallLine.parse(body) != null) {
+                body = com.agani.syncup.calls.CallLine.line(body, mine = false)
+                title = if (message.data["account_id"].isNullOrBlank()) "SyncUp Support" else title.removePrefix("New message from ")
+            }
         }
         // A partner verification prompt — tap opens the Action screen for that request.
         val actionId = if (message.data["type"] == "action") message.data["action_id"] else null

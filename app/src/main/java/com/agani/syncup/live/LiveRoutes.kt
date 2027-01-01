@@ -33,6 +33,7 @@ data class LiveBanner(val id: Long, val title: String, val text: String, val lin
  *    the tile's count, if no Talk screen is open);
  *  - "typing" in pesu:<me> → "typing…" / "recording a voice note…" / stopped, in that chat;
  *  - "pesu" / "typing" in pg:<group> → a People group's Talk chat (Talk → Groups): its messages, read marks, typing;
+ *  - "call" in pesu:<me> (Talk), acct:<me> and agents (SyncUp Support) → a call rings, or is over — calls/Calls.kt;
  *  - "dev" in acct:<me> → my other devices (remote, send to my device) — devices/MyDevices.kt;
  *  - "sync" in acct:<me> → another of my devices changed something: fetch it now;
  *  - "banner" / "config" in all → the admin's banner, or a switch changed (fetch the config now).
@@ -123,8 +124,9 @@ object LiveRoutes {
                     // Nothing of Talk on screen: still keep the tile's count right (one fetch after a burst).
                     if (Pesu.showingChat == 0L && !Pesu.showingList) Pesu.refreshSoon(app)
                 }
-                // Talk calls: ringing, answered (here or on another device), over — only the server says so.
-                kind == "call" && m.room.startsWith("pesu:") && m.from == "server" -> m.data.optJSONObject("call")?.let { o ->
+                // Calls (Talk, and with SyncUp Support): ringing, answered (here or on another device), over — only the
+                // server says so. Support calls come to the account, and to every support agent.
+                kind == "call" && (m.room.startsWith("pesu:") || m.room.startsWith("acct:") || m.room == "agents") && m.from == "server" -> m.data.optJSONObject("call")?.let { o ->
                     runCatching { gson.fromJson(o.toString(), com.agani.syncup.calls.CallDto::class.java) }.getOrNull()?.let { com.agani.syncup.calls.Calls.onCall(it) }
                 }
                 kind == "typing" && m.room.startsWith("pesu:") -> Pesu.typing(m.data.optLong("chat"), m.data.optString("what"))

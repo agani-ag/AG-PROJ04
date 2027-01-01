@@ -360,7 +360,7 @@ fun WithCallStrip(content: @Composable BoxScope.() -> Unit) {
 @Composable
 private fun CallStrip(c: TalkCall) {
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth().background(GREEN).clickable(role = Role.Button, onClickLabel = "Back to the call") { runCatching { context.startActivity(CallActivity.show(context, c.id.takeIf { c.ringingHere })) } }
+    Row(Modifier.fillMaxWidth().background(GREEN).clickable(role = Role.Button, onClickLabel = "Back to the call") { runCatching { context.startActivity(CallActivity.show(context, c.takeIf { it.ringingHere })) } }
         .windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         Icon(if (c.video) Icons.Rounded.Videocam else Icons.Rounded.Call, null, tint = Color.White, modifier = Modifier.size(17.dp))

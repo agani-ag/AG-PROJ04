@@ -62,6 +62,9 @@ class ChatConversation(private val context: Context, val target: Long?) {
     /** Pictures can be sent (Cloudinary is set up on the server). */
     var imagesReady by mutableStateOf(false)
         private set
+    /** May I call the other side (support, or the person)? null: no call buttons. */
+    var calls by mutableStateOf<com.agani.syncup.calls.CanCallDto?>(null)
+        private set
     var loaded by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -102,6 +105,7 @@ class ChatConversation(private val context: Context, val target: Long?) {
         if (target == null) otherOnline = d.adminOnline
         d.account?.let { person = it; otherOnline = it.online }
         imagesReady = d.images
+        calls = d.calls
     }
 
     /** New messages (all of the newest page the first time). */

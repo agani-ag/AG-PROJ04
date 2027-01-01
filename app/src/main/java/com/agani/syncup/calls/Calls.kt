@@ -13,7 +13,10 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.agani.syncup.cloud.CloudException
+import com.agani.syncup.cloud.server
 import com.agani.syncup.data.ApiClient
+import com.agani.syncup.data.TokenStore
 import com.agani.syncup.live.Live
 import com.agani.syncup.pesu.Pesu
 import com.agani.syncup.pesu.PesuException
@@ -54,7 +57,7 @@ import org.webrtc.VideoTrack
 import java.util.concurrent.Executors
 
 /** The one call this phone is in, ringing or making; the call screen (CallActivity) and the strip in SyncUp show it. */
-class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonDto, video: Boolean) {
+class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonDto, video: Boolean, support: Boolean = false) {
     /** This call on this phone: the server tells my devices apart by it. */
     val client: String = Rtc.id(12)
     var mine by mutableStateOf(mine)
@@ -62,6 +65,9 @@ class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonD
     var chat = chat
         internal set
     var peer by mutableStateOf(peer)
+        internal set
+    /** With SyncUp Support (the chat with admin), not a Talk chat. */
+    var support = support
         internal set
     /** Asked for as a video call. */
     var video by mutableStateOf(video)
@@ -160,6 +166,10 @@ class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonD
  *   again            the person who answered lost the connection: the caller makes a new offer
  *   bye              hung up (the server says so too)
  *
+ * Calls with SyncUp Support (the chat with admin) are the same, from other addresses on the server (chat/calls/…,
+ * AG-PROJ01 mobileapi/support_calls.py) and with the account's sign-in instead of a Talk ID: the person calls support,
+ * and a support agent's phone rings for everyone's calls and can call anyone.
+ *
  * Ringing with SyncUp closed: a push, then a call notification ([CallNotice]) that rings and opens the call screen on
  * the lock screen. During the call a foreground service ([CallService]) keeps it going behind other apps.
  * Everything here runs on the main thread.
@@ -199,35 +209,42 @@ object Calls {
     }
 
     // ------------------------------------------------------------------------------------------------ the server
-    private suspend fun get(url: String): CallDto? = Pesu.call(app) { a, k -> ApiClient.service.callGet(a, k, url) }.call
+    private suspend fun <T> ask(support: Boolean, block: suspend (auth: String?, key: String?) -> T): T =
+        if (!support) Pesu.call(app, block)
+        else try { server(app, "SyncUp") { block(it, null) } } catch (e: CloudException) { throw PesuException(e.message ?: "Something went wrong. Please try again.") }
 
-    private suspend fun post(url: String, body: JsonObject): CallDto =
-        Pesu.call(app) { a, k -> ApiClient.service.callPost(a, k, url, body) }.call ?: throw PesuException("Something went wrong. Please try again.")
+    private fun calls(support: Boolean) = if (support) "chat/calls" else "pesu/calls"
 
-    private suspend fun act(id: String, what: String, client: String): CallDto =
-        post("pesu/calls/$id/$what", JsonObject().apply { addProperty("client", client) })
+    private suspend fun get(support: Boolean, what: String): CallDto? = ask(support) { a, k -> ApiClient.service.callGet(a, k, calls(support) + "/" + what) }.call
 
-    private fun tell(id: String, what: String, client: String) {
-        if (id.isNotBlank()) scope.launch { runCatching { act(id, what, client) } }
+    private suspend fun post(support: Boolean, url: String, body: JsonObject): CallDto =
+        ask(support) { a, k -> ApiClient.service.callPost(a, k, url, body) }.call ?: throw PesuException("Something went wrong. Please try again.")
+
+    private suspend fun act(support: Boolean, id: String, what: String, client: String): CallDto =
+        post(support, calls(support) + "/$id/$what", JsonObject().apply { addProperty("client", client) })
+
+    private fun tell(support: Boolean, id: String, what: String, client: String) {
+        if (id.isNotBlank()) scope.launch { runCatching { act(support, id, what, client) } }
     }
 
     /** SyncUp just came up, or its live connection came back: is somebody ringing? */
     private fun checkNow() {
-        if (!Pesu.mayRing(app)) return
-        scope.launch { runCatching { get("pesu/calls/now") }.getOrNull()?.let { onCall(it) } }
+        if (Pesu.mayRing(app)) scope.launch { runCatching { get(false, "now") }.getOrNull()?.let { onCall(it) } }
+        // Support can call any account, also one that isn't in Talk.
+        if (TokenStore(app).token() != null) scope.launch { runCatching { get(true, "now") }.getOrNull()?.let { onCall(it) } }
     }
 
     /** The push {type: talk_call}: no name in it, the phone asks who it is. Off the main thread; returns when done. */
-    suspend fun onPush(context: Context, id: String, state: String, client: String) {
+    suspend fun onPush(context: Context, id: String, state: String, client: String, support: Boolean) {
         init(context)
         com.agani.syncup.push.AppBootstrap.applyKnownBaseUrl()   // the push may have started SyncUp: the server's address first
         if (state == "ringing") {
-            val call = runCatching { get("pesu/calls/$id") }.getOrNull() ?: return
+            val call = runCatching { get(support, id) }.getOrNull() ?: return
             withContext(Dispatchers.Main) { onCall(call) }
         } else withContext(Dispatchers.Main) {
             CallNotice.stopRing(app, id)
             val c = now?.takeIf { it.id == id && !it.over && !it.mine } ?: return@withContext
-            if (client != c.client && !c.taking && !c.answered) runCatching { get("pesu/calls/$id") }.getOrNull()?.let { onCall(it) }
+            if (client != c.client && !c.taking && !c.answered) runCatching { get(support, id) }.getOrNull()?.let { onCall(it) }
         }
     }
 
@@ -242,7 +259,7 @@ object Calls {
         val here = if (call.mine) call.callerClient == c.client else call.calleeClient == c.client
         if (call.state == "answered") {
             if (call.mine && here) taken(c, call)
-            else if (!call.mine && !here && !c.taking) finish(c, null, "Answered on another device.")
+            else if (!call.mine && !here && !c.taking) finish(c, null, if (call.by.isNotBlank()) "Answered by ${call.by}." else "Answered on another device.")
         } else if (call.over) finish(c, call.state)
     }
 
@@ -258,18 +275,19 @@ object Calls {
     }
 
     private fun took(c: TalkCall, d: CallDto) {
-        c.id = d.id; c.chat = d.chat; c.peer = d.peer; c.direct = d.direct; c.room = d.room; c.mine = d.mine; c.video = d.video; c.locked = d.locked
+        c.id = d.id; c.chat = d.chat; c.peer = d.peer; c.support = d.support; c.direct = d.direct; c.room = d.room; c.mine = d.mine; c.video = d.video; c.locked = d.locked
     }
 
     private fun tick() = SystemClock.elapsedRealtime()
 
     // ------------------------------------------------------------------------------------------------ making one
     /** Call the other person in [chat]. The microphone (and for video the camera) is already allowed; [video] without
-     *  the camera allowed starts with the camera off. */
-    fun start(context: Context, chat: Long, peer: PesuPersonDto, video: Boolean, camera: Boolean) {
+     *  the camera allowed starts with the camera off. [support]: a support call — to SyncUp Support (chat 0), or from
+     *  a support agent to the account [chat]. */
+    fun start(context: Context, chat: Long, peer: PesuPersonDto, video: Boolean, camera: Boolean, support: Boolean = false) {
         init(context)
         if (busy) return
-        val c = TalkCall(true, chat, peer, video).apply { note = "Starting…" }
+        val c = TalkCall(true, chat, peer, video, support).apply { note = "Starting…" }
         now = c
         audio.stop()  // a call that has just ended
         audio.start(video)
@@ -280,10 +298,10 @@ object Calls {
                 media(c, camera)
                 ready(c)
                 if (c.over) return@launch
-                val d = post("pesu/chats/$chat/call", JsonObject().apply {
+                val d = post(support, if (!support) "pesu/chats/$chat/call" else if (chat == 0L) "chat/call" else "chat/inbox/$chat/call", JsonObject().apply {
                     addProperty("video", video); addProperty("client", c.client); addProperty("relay", c.ice?.relay == true)
                 })
-                if (c.over) { tell(d.id, "cancel", c.client); return@launch }
+                if (c.over) { tell(support, d.id, "cancel", c.client); return@launch }
                 took(c, d)
                 c.note = null
                 if (!d.mine) { c.answered = true; answering(c); return@launch }  // they were ringing me at that moment
@@ -292,13 +310,14 @@ object Calls {
                 audio.tone(ToneGenerator.TONE_SUP_RINGTONE)
                 c.scope.launch {
                     delay(d.ringMs)
-                    if (!c.answered) { tell(c.id, "missed", c.client); finish(c, "missed") }
+                    if (!c.answered) { tell(c.support, c.id, "missed", c.client); finish(c, "missed") }
                 }
                 watch(c)
                 CallService.refresh(app)
             } catch (e: Exception) {
-                // The server only knows that this phone has no relay, not that it couldn't be asked just now.
-                val why = if (c.ice?.known == false && c.id.isBlank()) "The call couldn't get through. Check the internet and try again." else (e as? PesuException)?.message
+                // The server only knows that this phone has no relay, not that it couldn't be asked just now. (A support
+                // call doesn't need it.)
+                val why = if (!support && c.ice?.known == false && c.id.isBlank()) "The call couldn't get through. Check the internet and try again." else (e as? PesuException)?.message
                 finish(c, null, why ?: "The call couldn't be started.")
             }
         }
@@ -329,11 +348,11 @@ object Calls {
         }
         c.scope.launch { while (true) { delay(3_000); runCatching { check(c) } } }
         // The news comes live; asked as well while it rings, in case one got lost.
-        c.scope.launch { while (!c.answered) { delay(5_000); if (!c.answered && !c.taking) runCatching { get("pesu/calls/${c.id}") }.getOrNull()?.let { if (now === c && !c.answered) onCall(it) } } }
+        c.scope.launch { while (!c.answered) { delay(5_000); if (!c.answered && !c.taking) runCatching { get(c.support, c.id) }.getOrNull()?.let { if (now === c && !c.answered) onCall(it) } } }
         c.scope.launch {
             while (true) {
                 delay(60_000)
-                if (c.answered) runCatching { act(c.id, "beat", c.client) }.getOrNull()?.let { if (it.over) finish(c, it.state) }
+                if (c.answered) runCatching { act(c.support, c.id, "beat", c.client) }.getOrNull()?.let { if (it.over) finish(c, it.state) }
             }
         }
     }
@@ -344,7 +363,7 @@ object Calls {
         if (com.agani.syncup.home.TvMode.isTv(app)) return
         val left = call.ringMs - call.ageMs
         if (left < 1_000) return
-        val c = TalkCall(false, call.chat, call.peer, call.video)
+        val c = TalkCall(false, call.chat, call.peer, call.video, call.support)
         took(c, call)
         now = c
         CallNotice.ring(app, c, left)
@@ -358,17 +377,17 @@ object Calls {
         c.scope.launch {
             while (!c.answered && !c.taking) {
                 delay(5_000)
-                if (!c.answered && !c.taking) runCatching { get("pesu/calls/${c.id}") }.getOrNull()?.let { if (now === c && !c.answered && !c.taking) onCall(it) }
+                if (!c.answered && !c.taking) runCatching { get(c.support, c.id) }.getOrNull()?.let { if (now === c && !c.answered && !c.taking) onCall(it) }
             }
         }
     }
 
     /** The call screen was opened from the notification of a call this run of SyncUp doesn't know (it was closed
      *  meanwhile): ask the server. False: it's over. */
-    suspend fun known(context: Context, id: String): Boolean {
+    suspend fun known(context: Context, id: String, support: Boolean): Boolean {
         init(context)
         now?.let { if (it.id == id) return true }
-        val call = runCatching { get("pesu/calls/$id") }.getOrNull()
+        val call = runCatching { get(support, id) }.getOrNull()
         if (call == null || call.state != "ringing") { CallNotice.stopRing(app, id); return false }
         onCall(call)
         return now?.id == id
@@ -390,15 +409,15 @@ object Calls {
                 media(c, camera)
                 ready(c)
                 if (c.over) return@launch
-                val d = act(c.id, "answer", c.client)
-                if (c.over) { tell(d.id, "end", c.client); return@launch }
+                val d = act(c.support, c.id, "answer", c.client)
+                if (c.over) { tell(c.support, d.id, "end", c.client); return@launch }
                 took(c, d)
                 c.answered = true
                 c.note = null
                 answering(c)
             } catch (e: Exception) {
                 finish(c, null, (e as? PesuException)?.message ?: "The call couldn't be answered.")
-                tell(c.id, "decline", c.client)
+                tell(c.support, c.id, "decline", c.client)
             }
         }
     }
@@ -413,13 +432,13 @@ object Calls {
     }
 
     /** Decline a ringing call from its notification ([id]), even if this run of SyncUp doesn't know it. */
-    suspend fun decline(context: Context, id: String) {
+    suspend fun decline(context: Context, id: String, support: Boolean) {
         init(context)
         CallNotice.stopRing(app, id)
         val c = now?.takeIf { it.id == id }
         if (c != null && !c.ringingHere) return
         if (c != null) finish(c, "declined")
-        runCatching { act(id, "decline", c?.client.orEmpty()) }
+        runCatching { act(support, id, "decline", c?.client.orEmpty()) }
     }
 
     // ------------------------------------------------------------------------------------------------ sound and picture
@@ -680,7 +699,7 @@ object Calls {
         if (c.over) return
         val on = c.answered
         if (on && c.room.isNotEmpty()) c.sig.send(JSONObject().put("t", "bye"))
-        tell(c.id, if (on) "end" else if (c.mine) "cancel" else "decline", c.client)
+        tell(c.support, c.id, if (on) "end" else if (c.mine) "cancel" else "decline", c.client)
         finish(c, why ?: if (on) "ended" else if (c.mine) "cancelled" else "declined")
     }
 

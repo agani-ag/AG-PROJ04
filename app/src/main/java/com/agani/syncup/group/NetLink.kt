@@ -134,7 +134,7 @@ internal object NetLink {
     private val main = Handler(Looper.getMainLooper())
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val random = SecureRandom()
-    private val http = OkHttpClient.Builder().pingInterval(12, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(com.agani.syncup.live.RelayDns).connectTimeout(5, TimeUnit.SECONDS).pingInterval(12, TimeUnit.SECONDS).build()
 
     // ------------------------------------------------------------------ what the screens show
     /** Host: the group's code, while people can come from far away. */
