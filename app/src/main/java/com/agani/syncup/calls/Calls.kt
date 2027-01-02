@@ -108,6 +108,9 @@ class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonD
         internal set
     var farCam by mutableStateOf(false)
         internal set
+    /** Theirs is a front camera: shown as they see it themselves, like a mirror (writing reads backwards; the user's choice). */
+    var farFront by mutableStateOf(false)
+        internal set
     var farMic by mutableStateOf(true)
         internal set
     var farVideo by mutableStateOf<VideoTrack?>(null)
@@ -140,6 +143,9 @@ class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonD
     internal var camFrom: VideoSource? = null
     internal var capturer: CameraVideoCapturer? = null
     internal var helper: SurfaceTextureHelper? = null
+    internal var upright: Upright? = null
+    /** What [Upright] added to my picture's rotation just now: my own small picture takes it back. */
+    @Volatile internal var tilt = 0
     internal val seen = ArrayList<RtpTransceiver>()
     /** The camera was on when the call screen went away: on again when it's back. */
     internal var camPaused = false
@@ -487,10 +493,13 @@ object Calls {
             val from = f.createVideoSource(false)
             val helper = SurfaceTextureHelper.create("call-camera", Rtc.egl.eglBaseContext)
             val cap = cams.createCapturer(name, null)
+            val upright = Upright(c, app)
+            from.setVideoProcessor(upright)
             cap.initialize(helper, app, from.capturerObserver)
             cap.startCapture(1280, 720, 30)
             c.front = cams.isFrontFacing(name)
-            c.camFrom = from; c.helper = helper; c.capturer = cap
+            c.camFrom = from; c.helper = helper; c.capturer = cap; c.upright = upright
+            if (upright.canDetectOrientation()) upright.enable()
             c.cam = f.createVideoTrack("cam", from)
         }.onFailure { Log.w(TAG, "camera", it) }.isSuccess
     }
@@ -500,7 +509,8 @@ object Calls {
         val from = c.camFrom
         val helper = c.helper
         val track = c.cam
-        c.capturer = null; c.camFrom = null; c.helper = null; c.cam = null
+        runCatching { c.upright?.disable() }
+        c.capturer = null; c.camFrom = null; c.helper = null; c.cam = null; c.upright = null; c.tilt = 0
         runCatching { track?.dispose() }
         closer.execute {
             runCatching { cap?.stopCapture() }
@@ -596,7 +606,7 @@ object Calls {
         val gen = o.optInt("gen")
         when {
             kind == "bye" -> finish(c, "ended")
-            kind == "state" -> { c.farCam = o.optBoolean("cam"); c.farMic = o.optBoolean("mic", true) }
+            kind == "state" -> { c.farCam = o.optBoolean("cam"); c.farFront = o.optBoolean("front"); c.farMic = o.optBoolean("mic", true) }
             kind == "ice" -> {
                 if (gen < c.gen) return
                 c.waiting += IceOut.read(o.optJSONArray("list"))
@@ -650,7 +660,7 @@ object Calls {
         c.waiting.clear()
     }
 
-    private fun tellState(c: TalkCall) { c.sig.send(JSONObject().put("t", "state").put("cam", c.cam != null).put("mic", c.micOn && !c.held)) }
+    private fun tellState(c: TalkCall) { c.sig.send(JSONObject().put("t", "state").put("cam", c.cam != null).put("front", c.front).put("mic", c.micOn && !c.held)) }
 
     /** How it goes, for the small words on the call screen. */
     private suspend fun check(c: TalkCall) {
@@ -707,7 +717,7 @@ object Calls {
         if (c.camBusy) return
         c.camBusy = true
         cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(front: Boolean) { main.post { c.front = front; c.camBusy = false } }
+            override fun onCameraSwitchDone(front: Boolean) { main.post { c.front = front; c.camBusy = false; if (!c.over) tellState(c) } }
             override fun onCameraSwitchError(e: String?) { main.post { c.camBusy = false } }
         })
     }

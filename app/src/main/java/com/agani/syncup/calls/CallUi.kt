@@ -146,8 +146,8 @@ internal fun CallScreen(c: TalkCall, small: Boolean, onAnswer: (camera: Boolean)
         val w = maxWidth
         val h = maxHeight
         if (far == null && !mineBig) CallSky(c.support, lively = !c.answered && !c.over, center = { face.takeIf { !small } }, Modifier.fillMaxSize())
-        if (far != null) FarVideo(far, Modifier.fillMaxSize())
-        if (mineBig) NearVideo(cam!!, c.front, Modifier.fillMaxSize())
+        if (far != null) FarVideo(far, c.farFront, Modifier.fillMaxSize())
+        if (mineBig) NearVideo(cam!!, c, Modifier.fillMaxSize())
         if (small) {
             if (far == null && !mineBig) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Avatar(c.peer.takeIf { c.name != "Talk" } ?: hidden, 56, dot = false)
@@ -201,7 +201,7 @@ internal fun CallScreen(c: TalkCall, small: Boolean, onAnswer: (camera: Boolean)
             val d = LocalDensity.current
             val left = with(d) { -(w - nw - 24.dp).toPx() }
             val down = with(d) { (h - nh - 220.dp).toPx().coerceAtLeast(0f) }
-            NearVideo(cam, c.front, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 84.dp, end = 12.dp)
+            NearVideo(cam, c, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 84.dp, end = 12.dp)
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                 .pointerInput(left, down) { detectDragGestures { change, by -> change.consume(); x = (x + by.x).coerceIn(left, 0f); y = (y + by.y).coerceIn(0f, down) } }
                 .size(nw, nh).clip(RoundedCornerShape(16.dp)).semantics { contentDescription = "Your camera" })
@@ -323,9 +323,10 @@ private fun RouteButton() {
 }
 
 // ==================================================================================================== the pictures
-/** Their picture: fills the screen when it's the same way up, otherwise all of it is shown. */
+/** Their picture: fills the screen when it's the same way up, otherwise all of it is shown; their front camera like a
+ *  mirror, the way they see it themselves. */
 @Composable
-private fun FarVideo(track: VideoTrack, modifier: Modifier) {
+private fun FarVideo(track: VideoTrack, mirror: Boolean, modifier: Modifier) {
     var view by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     AndroidView(modifier = modifier, factory = { ctx ->
         val r = SurfaceViewRenderer(ctx).apply {
@@ -335,15 +336,15 @@ private fun FarVideo(track: VideoTrack, modifier: Modifier) {
         }
         view = r
         FrameLayout(ctx).apply { addView(r, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)) }
-    }, onRelease = { view?.release(); view = null })
+    }, update = { view?.setMirror(mirror) }, onRelease = { view?.release(); view = null })
     Sink(track, view)
 }
 
 /** My camera: a plain view that can be rounded and moved; the front camera like a mirror. */
 @Composable
-private fun NearVideo(track: VideoTrack, mirror: Boolean, modifier: Modifier) {
+private fun NearVideo(track: VideoTrack, c: TalkCall, modifier: Modifier) {
     var view by remember { mutableStateOf<CameraView?>(null) }
-    AndroidView(modifier = modifier, factory = { CameraView(it).also { v -> view = v } }, update = { it.mirror(mirror) }, onRelease = { it.end(); view = null })
+    AndroidView(modifier = modifier, factory = { CameraView(it) { c.tilt }.also { v -> view = v } }, update = { it.mirror(c.front) }, onRelease = { it.end(); view = null })
     Sink(track, view)
 }
 
@@ -355,7 +356,8 @@ private fun Sink(track: VideoTrack, to: VideoSink?) {
     }
 }
 
-private class CameraView(context: Context) : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
+/** [tilt]: what was added to the picture's rotation for the other side; on my own screen it's taken back. */
+private class CameraView(context: Context, private val tilt: () -> Int) : TextureView(context), VideoSink, TextureView.SurfaceTextureListener {
     private val eye = EglRenderer("call-near").apply { init(Rtc.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer()) }
     private var ended = false
 
@@ -364,7 +366,7 @@ private class CameraView(context: Context) : TextureView(context), VideoSink, Te
     fun mirror(on: Boolean) = eye.setMirror(on)
     fun end() { if (!ended) { ended = true; eye.release() } }
 
-    override fun onFrame(frame: VideoFrame) = eye.onFrame(frame)
+    override fun onFrame(frame: VideoFrame) = eye.onFrame(frame.turned(-tilt()))
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         if (b > t) eye.setLayoutAspectRatio((r - l).toFloat() / (b - t))
