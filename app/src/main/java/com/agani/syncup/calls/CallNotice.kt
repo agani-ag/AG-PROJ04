@@ -20,6 +20,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -100,6 +101,11 @@ object CallNotice {
     /** "Talk · Incoming voice call"; with SyncUp Support the title says it already. */
     private fun words(c: TalkCall) = listOfNotNull(c.via, if (c.video) "Incoming video call" else "Incoming voice call").joinToString(" · ")
 
+    /** The text under the name. Before Android 12 a call notification gets the library's own "Incoming call" instead,
+     *  unless the text is among the extras too. */
+    private fun NotificationCompat.Builder.says(text: String) =
+        setContentText(text).addExtras(Bundle().apply { putCharSequence(NotificationCompat.EXTRA_TEXT, text) })
+
     fun ring(context: Context, c: TalkCall) {
         show(context, c)
         RingKeys.listen(context)
@@ -123,7 +129,7 @@ object CallNotice {
         val n = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notify_call)
             .setContentTitle(c.name)
-            .setContentText(words(c))
+            .says(words(c))
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person(context, c), decline, answer).setIsVideo(c.video))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -184,7 +190,7 @@ object CallNotice {
             .setContentIntent(PendingIntent.getActivity(context, 4714, CallActivity.show(context), FLAGS))
         if (c == null) return b.setContentTitle("Call").build()
         val end = PendingIntent.getBroadcast(context, 4715, Intent(context, CallReceiver::class.java).setAction(CallReceiver.HANG_UP), FLAGS)
-        b.setContentTitle(c.name).setContentText(listOfNotNull(c.via, if (c.up) "On a call" else if (c.answered || c.taking) "Connecting…" else "Calling…").joinToString(" · "))
+        b.setContentTitle(c.name).says(listOfNotNull(c.via, if (c.up) "On a call" else if (c.answered || c.taking) "Connecting…" else "Calling…").joinToString(" · "))
             .setStyle(NotificationCompat.CallStyle.forOngoingCall(person(context, c), end).setIsVideo(c.video))
         if (c.startedAt > 0) b.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - c.startedAt))
         return b.build()
