@@ -238,6 +238,7 @@ class WatchPartyActivity : ComponentActivity() {
 
     // The volume keys: this phone's volume, then the booster past full volume, shown on the player's own bar.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (com.agani.syncup.calls.Calls.volumeKey(event)) return true  // a call rings: quiet
         val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
         if (inPip || !up && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN) {

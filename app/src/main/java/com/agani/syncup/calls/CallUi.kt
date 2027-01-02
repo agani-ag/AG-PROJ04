@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -50,11 +51,14 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CallMissed
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.DropdownMenu
@@ -74,11 +78,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -132,14 +139,18 @@ internal fun CallScreen(c: TalkCall, small: Boolean, onAnswer: (camera: Boolean)
     LaunchedEffect(bars, far != null) { if (bars && far != null) { delay(5_000); bars = false } }
     val show = bars || far == null || c.over
 
+    // The middle of the picture of who it is, for the background's rings.
+    var face by remember { mutableStateOf<Offset?>(null) }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(BACK)) {
         val w = maxWidth
         val h = maxHeight
+        if (far == null && !mineBig) CallSky(c.support, lively = !c.answered && !c.over, center = { face.takeIf { !small } }, Modifier.fillMaxSize())
         if (far != null) FarVideo(far, Modifier.fillMaxSize())
         if (mineBig) NearVideo(cam!!, c.front, Modifier.fillMaxSize())
         if (small) {
             if (far == null && !mineBig) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Avatar(c.peer.takeIf { c.name != "Talk" } ?: hidden, 56)
+                Avatar(c.peer.takeIf { c.name != "Talk" } ?: hidden, 56, dot = false)
                 Text(callWords(c), color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(6.dp))
             }
             return@BoxWithConstraints
@@ -155,20 +166,25 @@ internal fun CallScreen(c: TalkCall, small: Boolean, onAnswer: (camera: Boolean)
                 Box(Modifier.fillMaxWidth().height(48.dp)) {
                     if (!c.ringingHere && !c.over) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Back to SyncUp, the call goes on", onClick = onLeave),
                         contentAlignment = Alignment.Center) { Icon(Icons.Rounded.KeyboardArrowDown, "Back to SyncUp", tint = Color.White, modifier = Modifier.size(30.dp)) }
+                    if (c.ringingHere) Silence(c.quiet, Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)) { Calls.quiet(seen = true) }
                     if (far != null || mineBig) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(c.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(callWords(c), color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+                        Text(listOfNotNull(c.via, callWords(c)).joinToString(" · "), color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (far != null) Tags(c)
             }
         }
-        if (far == null && !mineBig) Column(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = if (h < 480.dp) 24.dp else h * 0.16f)
+        if (far == null && !mineBig) Column(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = if (h < 480.dp) 14.dp else h * 0.1f)
             .padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val size = if (h < 480.dp) 64 else 116
-            Box(contentAlignment = Alignment.Center) {
+            c.via?.let {
+                From(it, c.support)
+                Spacer(Modifier.height(if (h < 480.dp) 12.dp else 34.dp))
+            }
+            Box(Modifier.onGloballyPositioned { face = it.boundsInRoot().center }, contentAlignment = Alignment.Center) {
                 if (!c.answered && !c.over) Waves(size)
-                Avatar(c.peer.takeIf { c.name != "Talk" } ?: hidden, size)
+                Box(Modifier.border(3.dp, Color.White.copy(alpha = 0.22f), CircleShape).padding(3.dp)) { Avatar(c.peer.takeIf { c.name != "Talk" } ?: hidden, size, dot = false) }
             }
             Spacer(Modifier.height(if (h < 480.dp) 10.dp else 26.dp))
             Text(c.name, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -213,6 +229,24 @@ internal fun CallScreen(c: TalkCall, small: Boolean, onAnswer: (camera: Boolean)
     }
 }
 
+/** Which kind of call it is: from Talk, or with SyncUp Support (in its blue, with the headset). */
+@Composable
+private fun From(name: String, support: Boolean) =
+    Row(Modifier.clip(CircleShape).background(if (support) Color(0xFF2563EB) else Color.White.copy(alpha = 0.16f)).padding(start = 12.dp, end = 15.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (support) Icons.Rounded.SupportAgent else Icons.Rounded.Forum, null, tint = Color.White, modifier = Modifier.size(17.dp))
+        Text(name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(start = 7.dp))
+    }
+
+/** In the corner while it rings: the ring off with one tap, the same as a volume key. */
+@Composable
+private fun Silence(done: Boolean, modifier: Modifier, onClick: () -> Unit) =
+    Row(modifier.height(40.dp).clip(CircleShape).background(if (done) Color.Black.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.18f))
+        .clickable(enabled = !done, role = Role.Button, onClickLabel = "Turn the ring off", onClick = onClick).padding(start = 12.dp, end = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.NotificationsOff, null, tint = Color.White.copy(alpha = if (done) 0.75f else 1f), modifier = Modifier.size(19.dp))
+        Text(if (done) "Ring is off" else "Silence", color = Color.White.copy(alpha = if (done) 0.75f else 1f), fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 7.dp))
+    }
+
 /** A locked chat's call doesn't say who it is. */
 private val hidden = com.agani.syncup.pesu.PesuPersonDto(code = "", name = "Talk")
 
@@ -236,8 +270,12 @@ private fun Tags(c: TalkCall) {
 
 @Composable
 private fun Waves(size: Int) {
-    val t by rememberInfiniteTransition(label = "ring").animateFloat(0f, 1f, infiniteRepeatable(tween(1_800, easing = LinearEasing), RepeatMode.Restart), label = "ring")
-    Box(Modifier.size(size.dp).graphicsLayer { scaleX = 1f + t * 0.55f; scaleY = scaleX; alpha = (1f - t) * 0.35f }.clip(CircleShape).background(Color.White))
+    val t by rememberInfiniteTransition(label = "ring").animateFloat(0f, 1f, infiniteRepeatable(tween(2_400, easing = LinearEasing), RepeatMode.Restart), label = "ring")
+    // Two, one behind the other.
+    for (late in 0..1) Box(Modifier.size(size.dp).graphicsLayer {
+        val k = (t + late * 0.5f) % 1f
+        scaleX = 1f + k * 0.6f; scaleY = scaleX; alpha = (1f - k) * 0.24f
+    }.clip(CircleShape).background(Color.White))
 }
 
 @Composable
@@ -364,7 +402,7 @@ private fun CallStrip(c: TalkCall) {
         .windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         Icon(if (c.video) Icons.Rounded.Videocam else Icons.Rounded.Call, null, tint = Color.White, modifier = Modifier.size(17.dp))
-        Text("${c.name} · ${callWords(c)}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(listOfNotNull(c.name, c.via, callWords(c)).joinToString(" · "), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 8.dp))
     }
 }

@@ -100,10 +100,11 @@ class SyncUpMessagingService : FirebaseMessagingService() {
             // An open chat looks for the new message at once; while a chat is on screen it needs no notification.
             com.agani.syncup.chat.ChatEvents.received()
             if (com.agani.syncup.chat.ChatEvents.showing) return
-            // A call I missed isn't a "new message": "SyncUp Support · Missed voice call".
+            // A call I missed isn't a "new message": "SyncUp Support" / "Missed voice call"; for a support agent "Asha ·
+            // SyncUp Support", so it isn't taken for one on Talk.
             if (com.agani.syncup.calls.CallLine.parse(body) != null) {
                 body = com.agani.syncup.calls.CallLine.line(body, mine = false)
-                title = if (message.data["account_id"].isNullOrBlank()) "SyncUp Support" else title.removePrefix("New message from ")
+                title = if (message.data["account_id"].isNullOrBlank()) "SyncUp Support" else title.removePrefix("New message from ") + " · SyncUp Support"
             }
         }
         // A partner verification prompt — tap opens the Action screen for that request.

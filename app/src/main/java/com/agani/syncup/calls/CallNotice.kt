@@ -15,9 +15,14 @@ import android.graphics.Paint
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.VolumeProvider
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
@@ -35,10 +40,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * A call's notifications (Talk, and SyncUp Support). Ringing: Android's own call notification with Answer and Decline; it rings with the
  * phone's ringtone (the system plays it, so it rings on even if SyncUp is put to sleep) and opens the call screen over
- * the lock screen. It stops by itself when the ring is over. During the call: a quiet one with Hang up.
+ * the lock screen. It stops by itself when the ring is over; a volume key makes it quiet ([RingKeys]). It says whether
+ * the call is from Talk or SyncUp Support. During the call: a quiet one with Hang up.
  */
 object CallNotice {
     private const val RING_CHANNEL = "calls_ring"
+    private const val QUIET_CHANNEL = "calls_quiet"
     private const val ON_CHANNEL = "calls_on"
     private const val RING_TAG = "call-ring"
     private const val RING_ID = 4711
@@ -56,6 +63,12 @@ object CallNotice {
             setSound(ringtone(), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             enableVibration(true)
             vibrationPattern = BUZZ
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        })
+        m.createNotificationChannel(NotificationChannel(QUIET_CHANNEL, "Incoming calls, ring turned off", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "A call that still rings after you pressed a volume key"
+            setSound(null, null)
+            enableVibration(false)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         })
         m.createNotificationChannel(NotificationChannel(ON_CHANNEL, "Call in progress", NotificationManager.IMPORTANCE_LOW).apply {
@@ -84,28 +97,45 @@ object CallNotice {
         return IconCompat.createWithBitmap(bmp)
     }
 
-    fun ring(context: Context, c: TalkCall, forMs: Long) {
+    /** "Talk · Incoming voice call"; with SyncUp Support the title says it already. */
+    private fun words(c: TalkCall) = listOfNotNull(c.via, if (c.video) "Incoming video call" else "Incoming voice call").joinToString(" · ")
+
+    fun ring(context: Context, c: TalkCall) {
+        show(context, c)
+        RingKeys.listen(context)
+    }
+
+    /** The ring is turned off: the same notification stays, without a sound. */
+    fun quiet(context: Context, c: TalkCall, seen: Boolean) {
+        RingKeys.stop()
+        stopHere()
+        show(context, c, if (seen) ON_CHANNEL else QUIET_CHANNEL)
+    }
+
+    private fun show(context: Context, c: TalkCall, channel: String = RING_CHANNEL) {
         channels(context)
         val show = PendingIntent.getActivity(context, 4711, CallActivity.show(context, c), FLAGS)
         val answer = PendingIntent.getActivity(context, 4712, CallActivity.answer(context, c), FLAGS)
         val decline = PendingIntent.getBroadcast(context, 4713, Intent(context, CallReceiver::class.java).setAction(CallReceiver.DECLINE).putExtra(CallReceiver.ID, c.id)
             .putExtra(CallReceiver.SUPPORT, c.support), FLAGS)
-        val n = NotificationCompat.Builder(context, RING_CHANNEL)
+        // Another channel, not a quiet update of the same one: that's what stops both the sound and the buzzing at once,
+        // on every version of Android, and it stays on top of other apps (not on top of the call screen).
+        val n = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notify_call)
             .setContentTitle(c.name)
-            .setContentText(if (c.video) "Incoming video call" else "Incoming voice call")
+            .setContentText(words(c))
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person(context, c), decline, answer).setIsVideo(c.video))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(forMs)
+            .setTimeoutAfter((c.until - SystemClock.elapsedRealtime()).coerceAtLeast(1_000))
             .setContentIntent(show)
             .setFullScreenIntent(show, true)
-            .apply { if (Build.VERSION.SDK_INT < 26) { setSound(ringtone(), AudioManager.STREAM_RING); setVibrate(BUZZ) } }
+            .apply { if (Build.VERSION.SDK_INT < 26 && !c.quiet) { setSound(ringtone(), AudioManager.STREAM_RING); setVibrate(BUZZ) } }
             .build()
-        n.flags = n.flags or NotificationCompat.FLAG_INSISTENT  // again and again, like a phone
+        if (!c.quiet) n.flags = n.flags or NotificationCompat.FLAG_INSISTENT  // again and again, like a phone
         runCatching { context.getSystemService(NotificationManager::class.java).notify(RING_TAG, RING_ID, n) }
     }
 
@@ -125,12 +155,17 @@ object CallNotice {
         }.getOrNull()
     }
 
+    private fun stopHere() {
+        player?.let { runCatching { it.release() } }
+        player = null
+    }
+
     fun stopRing(context: Context, id: String) {
         // One rings at a time; a late "it's over" about another call leaves it alone.
         val ringing = Calls.now
         if (ringing != null && ringing.ringingHere && ringing.id != id) return
-        player?.let { runCatching { it.release() } }
-        player = null
+        RingKeys.stop()
+        stopHere()
         runCatching { context.getSystemService(NotificationManager::class.java).cancel(RING_TAG, RING_ID) }
     }
 
@@ -149,10 +184,39 @@ object CallNotice {
             .setContentIntent(PendingIntent.getActivity(context, 4714, CallActivity.show(context), FLAGS))
         if (c == null) return b.setContentTitle("Call").build()
         val end = PendingIntent.getBroadcast(context, 4715, Intent(context, CallReceiver::class.java).setAction(CallReceiver.HANG_UP), FLAGS)
-        b.setContentTitle(c.name).setContentText(if (c.up) "On a call" else if (c.answered || c.taking) "Connecting…" else "Calling…")
+        b.setContentTitle(c.name).setContentText(listOfNotNull(c.via, if (c.up) "On a call" else if (c.answered || c.taking) "Connecting…" else "Calling…").joinToString(" · "))
             .setStyle(NotificationCompat.CallStyle.forOngoingCall(person(context, c), end).setIsVideo(c.video))
         if (c.startedAt > 0) b.setUsesChronometer(true).setShowWhen(true).setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - c.startedAt))
         return b.build()
+    }
+}
+
+/**
+ * While a call rings, a volume key turns the ring off — also behind other apps, on the home screen and with the screen
+ * off, where SyncUp doesn't see keys. Android gives the volume keys to the app that "plays" something on another device;
+ * for as long as it rings that's SyncUp, and a press means quiet instead of louder or softer. On SyncUp's own screens
+ * the key comes as a key ([Calls.volumeKey]).
+ */
+private object RingKeys {
+    private var session: MediaSession? = null
+
+    fun listen(context: Context) {
+        stop()
+        session = runCatching {
+            MediaSession(context, "SyncUp call").apply {
+                setCallback(object : MediaSession.Callback() {}, Handler(Looper.getMainLooper()))  // without one the volume keys aren't passed on
+                setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 1, 1) {
+                    override fun onAdjustVolume(direction: Int) { if (direction != 0) Calls.quiet() }
+                })
+                setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build())
+                isActive = true
+            }
+        }.getOrNull()
+    }
+
+    fun stop() {
+        session?.let { runCatching { it.isActive = false; it.release() } }
+        session = null
     }
 }
 

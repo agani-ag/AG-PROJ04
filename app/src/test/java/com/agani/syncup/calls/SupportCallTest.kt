@@ -38,6 +38,13 @@ class SupportCallTest {
         assertEquals("", c.by)
     }
 
+    @Test fun aRingingCallSaysWhereItsFrom() {
+        assertEquals("SyncUp Support", callFrom(support = true, name = "Asha"))  // a person calls support: an agent sees both
+        assertNull(callFrom(support = true, name = "SyncUp Support"))  // support calls a person: the name says it
+        assertEquals("Talk", callFrom(support = false, name = "Asha"))
+        assertNull(callFrom(support = false, name = "Talk"))  // a locked chat: only "Talk", not who
+    }
+
     @Test fun theChatSaysWhetherICanCall() {
         val none = Gson().fromJson("""{"messages": [], "images": false}""", ChatThreadDto::class.java)
         assertNull(none.calls)  // an older server, or calls with support are off

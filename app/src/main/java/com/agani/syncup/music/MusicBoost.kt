@@ -62,6 +62,7 @@ object MusicBoost {
 
     /** A volume key while a Music page is on screen: the phone's volume, then the boost. False = not ours. */
     fun onVolumeKey(context: Context, event: KeyEvent): Boolean {
+        if (com.agani.syncup.calls.Calls.volumeKey(event)) return true  // a call rings: quiet
         val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
         if (pages <= 0 || !up && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (event.action == KeyEvent.ACTION_DOWN) {

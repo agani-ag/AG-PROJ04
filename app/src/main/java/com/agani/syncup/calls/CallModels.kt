@@ -36,6 +36,9 @@ data class CallDto(
 /** SyncUp Support as the other side of a call (the server's word for it). */
 internal const val SUPPORT_CODE = "support"
 
+/** Where a call comes from, said next to [name] (the call screen, its notification) — unless that's the same words. */
+internal fun callFrom(support: Boolean, name: String): String? = (if (support) "SyncUp Support" else "Talk").takeIf { it != name }
+
 data class CallAnswerDto(val call: CallDto? = null)
 
 /** May I call the person in this chat? [why]: the reason, in the server's words, when not. */

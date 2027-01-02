@@ -268,6 +268,7 @@ object TalkNotify {
         val b = NotificationCompat.Builder(app, SyncUpMessagingService.PESU_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notify_talk)
             .setStyle(style)
+            .setSubText("Talk")  // not the chat with SyncUp Support
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setShortcutId(shortcutId(s))
             .setNumber(s.count)  // unread in this chat: the app icon's badge counts them

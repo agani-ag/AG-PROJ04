@@ -13,8 +13,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -196,6 +198,17 @@ class CallActivity : ComponentActivity() {
         small = isInPictureInPictureMode
     }
 
+    /** A volume key while it rings turns the ring off. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = Calls.volumeKey(event, seen = true) || super.dispatchKeyEvent(event)
+
+    /** In front with the screen on since (0: not now). */
+    private var litAt = 0L
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && litAt == 0L && getSystemService(PowerManager::class.java).isInteractive) litAt = SystemClock.elapsedRealtime()
+    }
+
     override fun onStart() {
         super.onStart()
         shown = true
@@ -204,6 +217,9 @@ class CallActivity : ComponentActivity() {
 
     override fun onStop() {
         shown = false
+        // The screen doesn't go dark by itself while it rings here: it was the power key. That turns the ring off too.
+        if (litAt > 0 && SystemClock.elapsedRealtime() - litAt > 700 && !getSystemService(PowerManager::class.java).isInteractive) Calls.quiet(seen = true)
+        litAt = 0
         Calls.screen(false)
         super.onStop()
     }

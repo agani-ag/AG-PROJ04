@@ -328,11 +328,11 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Walkie Talkie's volume-key talk (hold a volume key to talk) gets the volume keys first; then the Music pages,
-     * where they go on past full volume into the Music player's boost.
+     * A ringing call gets the volume keys first (quiet); then Walkie Talkie's volume-key talk (hold a volume key to
+     * talk); then the Music pages, where they go on past full volume into the Music player's boost.
      */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
-        com.agani.syncup.walkie.Walkie.onVolumeKey(event) || com.agani.syncup.group.GroupWalkie.onVolumeKey(event) ||
+        com.agani.syncup.calls.Calls.volumeKey(event) || com.agani.syncup.walkie.Walkie.onVolumeKey(event) || com.agani.syncup.group.GroupWalkie.onVolumeKey(event) ||
             com.agani.syncup.music.MusicBoost.onVolumeKey(this, event) || super.dispatchKeyEvent(event)
 
     override fun onNewIntent(intent: Intent) {

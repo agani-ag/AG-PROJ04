@@ -5,6 +5,7 @@ import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -122,6 +123,13 @@ class TalkCall internal constructor(mine: Boolean, chat: Long, peer: PesuPersonD
 
     val name: String get() = if (locked && !answered && !mine) "Talk" else peer.label
     val ringingHere: Boolean get() = !mine && !answered && !taking && !over
+    /** Where the call comes from — "SyncUp Support" or "Talk" — when the [name] doesn't say so already. */
+    val via: String? get() = callFrom(support, name)
+    /** It rings here without a sound: a volume key (or the power key) was pressed. */
+    var quiet by mutableStateOf(false)
+        internal set
+    /** Until when it rings here, since boot. */
+    internal var until = 0L
 
     internal var direct = false
     internal var room = ""
@@ -365,8 +373,9 @@ object Calls {
         if (left < 1_000) return
         val c = TalkCall(false, call.chat, call.peer, call.video, call.support)
         took(c, call)
+        c.until = tick() + left
         now = c
-        CallNotice.ring(app, c, left)
+        CallNotice.ring(app, c)
         // No notifications allowed: with SyncUp open it still rings, on the call screen itself.
         if (!NotificationManagerCompat.from(app).areNotificationsEnabled() &&
             ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -380,6 +389,23 @@ object Calls {
                 if (!c.answered && !c.taking) runCatching { get(c.support, c.id) }.getOrNull()?.let { if (now === c && !c.answered && !c.taking) onCall(it) }
             }
         }
+    }
+
+    /** No more sound or buzzing for the call that rings here; it can still be answered, and they still hear it ring.
+     *  [seen]: on the call screen itself, so its notification needn't be on top of it. */
+    fun quiet(seen: Boolean = false) {
+        val c = now?.takeIf { it.ringingHere && !it.quiet } ?: return
+        c.quiet = true
+        CallNotice.quiet(app, c, seen)
+    }
+
+    /** A volume key on one of SyncUp's screens: while a call rings it makes that [quiet], as on any phone. (Behind other
+     *  apps and with the screen off: [CallNotice]'s RingKeys.) True: the key was for the call. */
+    fun volumeKey(event: KeyEvent, seen: Boolean = false): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN && event.keyCode != KeyEvent.KEYCODE_VOLUME_MUTE) return false
+        if (now?.ringingHere != true) return false
+        if (event.action == KeyEvent.ACTION_DOWN) quiet(seen)
+        return true
     }
 
     /** The call screen was opened from the notification of a call this run of SyncUp doesn't know (it was closed

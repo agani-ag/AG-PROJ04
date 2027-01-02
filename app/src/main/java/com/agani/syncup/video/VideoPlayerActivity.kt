@@ -365,7 +365,7 @@ class VideoPlayerActivity : ComponentActivity() {
 
     // The volume keys: the phone's volume, then the booster past full volume, shown on the player's own bar.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!inPip && remoteKey(event)) return true
+        if (!inPip && remoteKey(event) || com.agani.syncup.calls.Calls.volumeKey(event)) return true
         val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
         if (inPip || !up && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN) {

@@ -216,7 +216,7 @@ internal fun seconds(s: Double?): String {
 }
 
 @Composable
-internal fun Avatar(person: PesuPersonDto, size: Int = 44) {
+internal fun Avatar(person: PesuPersonDto, size: Int = 44, dot: Boolean = true) {
     if (person.code == com.agani.syncup.calls.SUPPORT_CODE) {  // on a call with SyncUp Support
         Box(Modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.SupportAgent, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size((size * 0.55).dp))
@@ -230,7 +230,7 @@ internal fun Avatar(person: PesuPersonDto, size: Int = 44) {
             Text(letters, color = Color.White, fontWeight = FontWeight.Medium, fontSize = (size * 0.34).sp)
         }
         // Online now (user, 11 Dec 2026: the dot everywhere a person shows).
-        if (TalkPresence.online[person.code] == true) com.agani.syncup.ui.OnlineDot(Modifier.align(Alignment.BottomEnd), size = if (size >= 40) 13 else 11)
+        if (dot && TalkPresence.online[person.code] == true) com.agani.syncup.ui.OnlineDot(Modifier.align(Alignment.BottomEnd), size = if (size >= 40) 13 else 11)
     }
 }
 
